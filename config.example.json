@@ -1,0 +1,60 @@
+{
+  "_comment": "Copy this to config.json and edit. config.json is gitignored, so your own vocabulary, colleagues' names and device choices stay on your machine.",
+
+  "_comment_profiles": "Each profile binds one key to one backend, all loaded and warm together. Parakeet is the default: faster than Whisper and better punctuated. Whisper is kept because it is the only backend that accepts the vocabulary list as hotwords, so it can be biased towards unusual names. Right Shift is deliberately unused: holding Shift for 8 seconds can trigger Windows FilterKeys. Right Alt is AltGr on a UK layout but types nothing when held alone. Other valid keys: left_ctrl, right_shift, caps_lock, scroll_lock, pause, f13-f24.",
+  "profiles": [
+    { "hotkey": "right_ctrl", "backend": "parakeet", "model": "nemo-parakeet-tdt-0.6b-v2", "quantization": "int8", "label": "parakeet" },
+    { "hotkey": "right_alt", "backend": "faster-whisper", "model": "small.en", "label": "whisper" }
+  ],
+
+  "_comment_moonshine": "A third backend is available but not installed by default. It was the fastest measured, but hallucinated a sentence that was never spoken. To use it, uncomment useful-moonshine-onnx in requirements.txt and add: { \"hotkey\": \"scroll_lock\", \"backend\": \"moonshine\", \"model\": \"moonshine/base\", \"label\": \"moonshine\" }",
+
+  "_comment_log": "full = timings and transcripts to dictation_log.jsonl, needed by compare.py to judge quality. metrics = timings only, no text on disk. off = nothing. Announced at startup either way.",
+  "log": "full",
+
+  "_comment_legacy": "Used when no profiles are set, and as defaults for profiles that omit them.",
+  "hotkey": "right_ctrl",
+  "model": "small.en",
+  "cpu_threads": 8,
+  "compute_type": "int8",
+
+  "_comment_beam_size": "Wider beam search cost nothing measurable on the machine this was built for, so there is no reason to decode greedily. Applies to Whisper only.",
+  "beam_size": 5,
+  "vad": true,
+
+  "_comment_input_device": "null uses the Windows default. Run record_sample.py --list for indices.",
+  "input_device": null,
+
+  "_comment_mic_mode": "on_demand opens the mic only while you hold the key, so Windows' mic indicator is truthful - but loses ~130ms at the start, which waiting for the beep covers. warm keeps one stream open for the process lifetime: ~24ms loss, indicator permanently lit. Run audio_latency.py to measure on your hardware.",
+  "mic_mode": "on_demand",
+  "tail_ms": 120,
+
+  "min_seconds": 0.3,
+  "max_seconds": 120,
+  "paste": true,
+  "capitalise": true,
+  "trailing_space": true,
+  "restore_clipboard_after": 0.4,
+  "beep": true,
+
+  "_comment_overlay": "The on-screen lozenge. offset_y is pixels up from the bottom of the primary screen - raise it for a tall taskbar or large display scaling.",
+  "overlay": true,
+  "overlay_offset_y": 130,
+  "overlay_width": 260,
+
+  "_comment_tray": "Microphone icon in the notification area. Right-click for pause, config, log and quit. Keep this enabled if you launch at login, or you will have a running process with no way to reach it.",
+  "tray": true,
+
+  "_comment_fillers": "Removed from output. Keep to genuine noise words - anything that could be meaningful in context will be stripped wherever it appears.",
+  "fillers": ["um", "uh", "erm", "umm", "uhh", "mmm"],
+
+  "_comment_vocabulary": "Fed to Whisper as hotwords so it biases towards these spellings. Put colleagues' names, project names and jargon here. Has no effect on Parakeet, which has no prompt to bias - use replacements for that.",
+  "vocabulary": [],
+
+  "_comment_replacements": "Applied after transcription, case-insensitive, whole words only. Add only mappings that are always safe: a rule turning 'bit' into 'BIT' would wreck 'a bit of'.",
+  "replacements": {
+    "behavioral": "behavioural",
+    "randomized": "randomised",
+    "randomization": "randomisation"
+  }
+}

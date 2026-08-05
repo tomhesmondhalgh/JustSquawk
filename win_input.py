@@ -1,0 +1,214 @@
+"""Windows keyboard and clipboard access via ctypes - no third-party packages.
+
+Deliberately dependency-free: this is the part that touches your keystrokes and
+clipboard, so it should be short enough to read and audit in one sitting.
+
+Three jobs:
+  - is_key_down()      poll a key without installing a keyboard hook
+  - get/set clipboard  so we can restore what you had before we pasted
+  - send_paste()       synthesise Ctrl+V into whatever window has focus
+
+Polling rather than a WH_KEYBOARD_LL hook is a deliberate choice: no hook means
+no message loop, no admin rights, and no chance of us swallowing a keystroke the
+foreground app needed. A 15 ms poll is far below human reaction time.
+"""
+
+import ctypes
+import time
+from ctypes import wintypes
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+# ULONG_PTR isn't in ctypes.wintypes, and getting its width wrong silently
+# corrupts the INPUT struct layout on 64-bit.
+ULONG_PTR = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
+
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+VK_CONTROL = 0x11
+VK_V = 0x56
+
+# Keys worth using as a push-to-talk trigger: ones that do nothing on their own.
+VK_CODES = {
+    "right_ctrl": 0xA3,
+    "left_ctrl": 0xA2,
+    "right_alt": 0xA5,
+    "right_shift": 0xA1,
+    "caps_lock": 0x14,
+    "scroll_lock": 0x91,
+    "pause": 0x13,
+    "f13": 0x7C, "f14": 0x7D, "f15": 0x7E, "f16": 0x7F,
+    "f17": 0x80, "f18": 0x81, "f19": 0x82, "f20": 0x83,
+    "f21": 0x84, "f22": 0x85, "f23": 0x86, "f24": 0x87,
+}
+
+
+# --------------------------------------------------------------------------
+# Keyboard polling
+# --------------------------------------------------------------------------
+
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+
+
+def resolve_key(name):
+    key = name.strip().lower().replace("-", "_")
+    if key not in VK_CODES:
+        raise ValueError(
+            f"Unknown hotkey {name!r}. Choose one of: {', '.join(sorted(VK_CODES))}"
+        )
+    return VK_CODES[key]
+
+
+def is_key_down(vk):
+    """True while the key is physically held. Top bit = currently down."""
+    return bool(user32.GetAsyncKeyState(vk) & 0x8000)
+
+
+# --------------------------------------------------------------------------
+# Clipboard
+# --------------------------------------------------------------------------
+
+user32.OpenClipboard.argtypes = [wintypes.HWND]
+user32.OpenClipboard.restype = wintypes.BOOL
+user32.CloseClipboard.restype = wintypes.BOOL
+user32.EmptyClipboard.restype = wintypes.BOOL
+user32.GetClipboardData.argtypes = [wintypes.UINT]
+user32.GetClipboardData.restype = wintypes.HANDLE
+user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+user32.SetClipboardData.restype = wintypes.HANDLE
+user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+
+kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalLock.restype = wintypes.LPVOID
+kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalUnlock.restype = wintypes.BOOL
+
+
+def _open_clipboard(attempts=10, delay=0.02):
+    """The clipboard is a single shared system resource; another app may hold it."""
+    for _ in range(attempts):
+        if user32.OpenClipboard(None):
+            return True
+        time.sleep(delay)
+    return False
+
+
+def get_clipboard_text():
+    """Current clipboard text, or None. Non-text contents read as None."""
+    if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+        return None
+    if not _open_clipboard():
+        return None
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return None
+        pointer = kernel32.GlobalLock(handle)
+        if not pointer:
+            return None
+        try:
+            return ctypes.wstring_at(pointer)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def set_clipboard_text(text):
+    if not _open_clipboard():
+        return False
+    try:
+        user32.EmptyClipboard()
+        buffer = ctypes.create_unicode_buffer(text)
+        size = ctypes.sizeof(buffer)
+        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
+        if not handle:
+            return False
+        pointer = kernel32.GlobalLock(handle)
+        if not pointer:
+            return False
+        try:
+            ctypes.memmove(pointer, buffer, size)
+        finally:
+            kernel32.GlobalUnlock(handle)
+        # On success the system takes ownership of the block - do not free it.
+        return bool(user32.SetClipboardData(CF_UNICODETEXT, handle))
+    finally:
+        user32.CloseClipboard()
+
+
+# --------------------------------------------------------------------------
+# Synthetic keystrokes
+# --------------------------------------------------------------------------
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG), ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD), ("wParamH", wintypes.WORD),
+    ]
+
+
+class INPUT(ctypes.Structure):
+    class _UNION(ctypes.Union):
+        # All three members are declared so sizeof(INPUT) matches what SendInput
+        # expects. Declaring only the keyboard member gives a struct that is too
+        # small and every call fails.
+        _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+    _anonymous_ = ("u",)
+    _fields_ = [("type", wintypes.DWORD), ("u", _UNION)]
+
+
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.SendInput.restype = wintypes.UINT
+
+
+def _key_event(vk, up):
+    event = INPUT(type=INPUT_KEYBOARD)
+    event.ki = KEYBDINPUT(wVk=vk, wScan=0, dwFlags=KEYEVENTF_KEYUP if up else 0,
+                          time=0, dwExtraInfo=0)
+    return event
+
+
+def send_paste():
+    """Send Ctrl+V to the focused window. Returns True if all events went through."""
+    events = [
+        _key_event(VK_CONTROL, up=False),
+        _key_event(VK_V, up=False),
+        _key_event(VK_V, up=True),
+        _key_event(VK_CONTROL, up=True),
+    ]
+    array = (INPUT * len(events))(*events)
+    sent = user32.SendInput(len(events), array, ctypes.sizeof(INPUT))
+    return sent == len(events)
+
+
+def wait_for_key_release(vk, timeout=5.0):
+    """Let the physical key come up before we synthesise our own modifiers,
+    otherwise a still-held Ctrl can combine with what we send."""
+    deadline = time.monotonic() + timeout
+    while is_key_down(vk) and time.monotonic() < deadline:
+        time.sleep(0.01)

@@ -1,0 +1,27 @@
+# Direct dependencies. Transitive ones are left to resolve, except where noted.
+# Install with: .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# Recognition — Parakeet (the recommended default) runs on onnxruntime, which
+# onnx-asr pulls in.
+onnx-asr==0.12.0
+
+# Recognition — Whisper, kept as a fallback because it is the only backend that
+# accepts hotword biasing for unusual names.
+faster-whisper==1.2.1
+
+# Microphone capture.
+sounddevice==0.5.5
+
+# Tray icon. The only packages here that aren't pure-Python plumbing, and the
+# only exception to keeping the keystroke and clipboard path dependency-free.
+pystray==0.19.5
+pillow==12.3.0
+
+# OPTIONAL — Moonshine, deliberately NOT installed. Uncomment to add it back.
+#
+# It was measured marginally the fastest backend, but it hallucinated a sentence
+# that was never spoken, which rules it out for work correspondence. It also pulls
+# librosa, numba, llvmlite, scipy and scikit-learn, which together came to 321 MB -
+# about half the total install size.
+#
+# useful-moonshine-onnx==20251121

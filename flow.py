@@ -1,0 +1,511 @@
+r"""Chatterbox - hold a key, talk, get text pasted where your cursor is.
+
+Runs entirely offline. Several recognition backends can be bound to different
+keys at once, all loaded and warm in one process, so you can compare them on
+real work rather than on benchmarks.
+
+    .\.venv\Scripts\python.exe flow.py
+
+Ctrl+C in the console to quit. Settings live in config.json.
+
+Thread layout: tkinter must own the main thread, so main() hands it over to the
+overlay and the whole dictation loop runs on a worker. Nothing but the overlay
+touches Tk.
+"""
+
+import argparse
+import json
+import sys
+import threading
+import time
+import wave
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import sounddevice as sd
+
+import backends as backends_module
+import cleanup
+import win_input
+from overlay import NullOverlay, Overlay
+from tray import NullTray, Tray
+
+ROOT = Path(__file__).parent
+RATE = 16000
+POLL_SECONDS = 0.015
+LOG_PATH = ROOT / "dictation_log.jsonl"
+CONSOLE_LOG = ROOT / "flow.log"
+
+
+class AppState:
+    """Shared between the dictation worker, the overlay and the tray."""
+
+    def __init__(self):
+        self.shutdown = threading.Event()
+        self.paused = threading.Event()
+        self.status = "Starting"
+        self._on_shutdown = []
+
+    def on_shutdown(self, callback):
+        self._on_shutdown.append(callback)
+
+    def request_shutdown(self):
+        self.shutdown.set()
+        for callback in self._on_shutdown:
+            try:
+                callback()
+            except Exception:
+                pass
+
+
+class Tee:
+    """Write to the console when there is one, and always to flow.log.
+
+    Under pythonw.exe there is no console to read, so without a file the app
+    would run completely silently - including its error messages.
+    """
+
+    def __init__(self, stream, path):
+        self.stream = stream
+        try:
+            self.file = open(path, "a", encoding="utf-8", buffering=1)
+        except OSError:
+            self.file = None
+
+    def write(self, text):
+        if self.file is not None:
+            try:
+                self.file.write(text)
+            except (OSError, ValueError):
+                pass
+        if self.stream is not None:
+            try:
+                self.stream.write(text)
+            except (OSError, ValueError):
+                pass  # detached console; the file copy is what matters
+        return len(text)
+
+    def flush(self):
+        for target in (self.file, self.stream):
+            if target is not None:
+                try:
+                    target.flush()
+                except (OSError, ValueError):
+                    pass
+
+    def isatty(self):
+        return bool(self.stream and getattr(self.stream, "isatty", lambda: False)())
+
+
+def load_config(path):
+    # utf-8-sig, not utf-8: Notepad and PowerShell both write a BOM by default,
+    # and plain utf-8 turns an edited config into an opaque JSON parse error.
+    config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    return {k: v for k, v in config.items() if not k.startswith("_comment")}
+
+
+def beep(frequency, duration_ms):
+    """Non-blocking, so the tone never delays the start of recording."""
+    try:
+        import winsound
+        threading.Thread(
+            target=winsound.Beep, args=(frequency, duration_ms), daemon=True
+        ).start()
+    except Exception:
+        pass  # audio feedback is a nicety, never a reason to fail
+
+
+class Recorder:
+    """Captures the microphone while the key is held.
+
+    Two modes, because the honest trade-off here is privacy against a clipped
+    first word, and that is the user's call rather than ours. Measured on this
+    machine with audio_latency.py:
+
+      on_demand  Open the mic on key-down, close it on key-up. Windows' mic-in-use
+                 indicator is then truthful about exactly when we are listening.
+                 Costs ~130 ms at the start of each utterance, because the host
+                 API buffers before delivering its first callback. Waiting for the
+                 beep covers it in practice.
+
+      warm       Open one stream at startup and merely start/stop it per utterance.
+                 Drops the loss to ~24 ms, but the device stays open for the life
+                 of the process, so the mic indicator is permanently lit.
+    """
+
+    def __init__(self, device, max_seconds, level_sink=None,
+                 mode="on_demand", tail_ms=120):
+        self.device = device
+        self.max_frames = int(max_seconds * RATE)
+        self.level_sink = level_sink
+        self.mode = mode
+        self.tail = tail_ms / 1000.0
+        self.chunks = []
+        self.stream = None
+        self.overflowed = False
+
+    def _callback(self, indata, frames, time_info, status):
+        if status:
+            self.overflowed = True
+        self.chunks.append(indata.copy())
+        if self.level_sink is not None:
+            samples = indata.astype(np.float32) / 32768.0
+            self.level_sink(float(np.sqrt(np.mean(samples * samples))))
+
+    def _open(self):
+        if self.stream is None:
+            self.stream = sd.InputStream(
+                samplerate=RATE, channels=1, dtype="int16",
+                device=self.device, callback=self._callback,
+            )
+        return self.stream
+
+    def prime(self):
+        """In warm mode the very first start still pays the full buffering cost,
+        so spend it at startup rather than on the user's first sentence."""
+        if self.mode != "warm":
+            return
+        stream = self._open()
+        stream.start()
+        time.sleep(0.2)
+        stream.stop()
+        self.chunks.clear()
+
+    def start(self):
+        self.chunks, self.overflowed = [], False
+        self._open().start()
+
+    def stop(self):
+        if self.stream is not None:
+            # Let buffers already in flight arrive, or we clip the last word too.
+            time.sleep(self.tail)
+            self.stream.stop()
+            if self.mode != "warm":
+                self.stream.close()
+                self.stream = None
+        if not self.chunks:
+            return np.zeros((0, 1), dtype="int16")
+        return np.concatenate(self.chunks)[: self.max_frames]
+
+
+def resolve_profiles(config):
+    """Turn config into [(vk, hotkey_name, backend)], loading each backend.
+
+    A single-backend config with a top-level "hotkey" still works - it becomes a
+    one-entry profile list.
+    """
+    profiles = config.get("profiles")
+    if not profiles:
+        profiles = [{
+            "hotkey": config.get("hotkey", "right_ctrl"),
+            "backend": config.get("backend", "faster-whisper"),
+        }]
+
+    defaults = {k: config[k] for k in
+                ("model", "cpu_threads", "compute_type", "beam_size", "vad")
+                if k in config}
+
+    bound = []
+    for profile in profiles:
+        hotkey = profile.get("hotkey")
+        if not hotkey:
+            print(f"  ! profile with no hotkey, skipping: {profile}")
+            continue
+        try:
+            vk = win_input.resolve_key(hotkey)
+        except ValueError as exc:
+            print(f"  ! {exc}")
+            continue
+
+        backend, error = backends_module.build(profile, defaults)
+        if backend is None:
+            print(f"  ! {hotkey}: could not load {profile.get('backend')} - {error}")
+            continue
+
+        print(f"  {hotkey.replace('_', ' ').upper():<14} -> {backend.label}"
+              f"  (loaded in {backend.load_seconds:.1f}s)")
+        backend.warm()
+        bound.append((vk, hotkey, backend))
+    return bound
+
+
+def deliver(text, config):
+    """Clipboard-and-paste, because synthesising each character is slow and
+    breaks in apps that autocomplete or reformat as you type."""
+    if not config.get("paste", True):
+        print("  (paste disabled) " + text)
+        return True
+
+    previous = win_input.get_clipboard_text()
+    if not win_input.set_clipboard_text(text):
+        print("  ! could not write to clipboard - another app is holding it")
+        return False
+    time.sleep(0.03)  # give the clipboard a moment to settle before pasting
+    if not win_input.send_paste():
+        print("  ! SendInput failed - is a window running as administrator focused?")
+        return False
+
+    if previous is not None:
+        delay = config.get("restore_clipboard_after", 0.4)
+
+        def restore():
+            # The target app reads the clipboard asynchronously on WM_PASTE, so
+            # restoring too eagerly would paste the old contents instead.
+            time.sleep(delay)
+            win_input.set_clipboard_text(previous)
+
+        threading.Thread(target=restore, daemon=True).start()
+    return True
+
+
+def write_log(mode, record):
+    """Append one utterance to dictation_log.jsonl for later comparison."""
+    if mode == "off":
+        return
+    if mode == "metrics":
+        record = {k: v for k, v in record.items() if k != "text"}
+    try:
+        with LOG_PATH.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        print(f"  ! could not write log: {exc}")
+
+
+def dictation_loop(config, args, overlay, state, tray):
+    """Everything except the UI. Runs on a worker thread."""
+    overlay.show("loading")
+    tray.set_state("loading", "Chatterbox - loading models")
+    state.status = "Loading models"
+    print("Loading backends...")
+    bound = resolve_profiles(config)
+    if not bound:
+        raise SystemExit("No usable backends. Check the profiles in config.json.")
+    overlay.hide()
+
+    device = config.get("input_device")
+    name = sd.query_devices(device if device is not None else None, "input")["name"]
+    print(f"\nMicrophone: {name}")
+
+    log_mode = config.get("log", "full")
+    if log_mode != "off":
+        detail = "with transcripts" if log_mode == "full" else "metrics only, no text"
+        print(f"Logging to {LOG_PATH.name} ({detail}) - set \"log\": \"off\" to stop.")
+
+    def set_level(value):
+        overlay.level = value
+
+    recorder = Recorder(
+        device, config.get("max_seconds", 120), level_sink=set_level,
+        mode=config.get("mic_mode", "on_demand"),
+        tail_ms=config.get("tail_ms", 120),
+    )
+    recorder.prime()
+    if recorder.mode == "warm":
+        print("Mic held open (mic_mode: warm) - the in-use indicator stays lit.")
+
+    keys = " or ".join(k.replace("_", " ").upper() for _, k, _ in bound)
+    # Under pythonw there is no console to press Ctrl+C in, so name the way out
+    # that actually exists.
+    quit_hint = ("right-click the tray icon to quit" if config.get("tray", True)
+                 else "Ctrl+C here to quit")
+    print(f"\nHold {keys} and speak. {quit_hint}.\n")
+
+    state.status = "Ready"
+    tray.set_state("idle", f"Chatterbox - hold {keys}")
+
+    hotwords = " ".join(config.get("vocabulary", [])) or None
+    min_seconds = config.get("min_seconds", 0.3)
+    max_seconds = config.get("max_seconds", 120)
+    utterance = 0
+
+    while not state.shutdown.is_set():
+        if state.paused.is_set():
+            time.sleep(0.1)
+            continue
+
+        pressed = next(((vk, key, backend) for vk, key, backend in bound
+                        if win_input.is_key_down(vk)), None)
+        if pressed is None:
+            time.sleep(POLL_SECONDS)
+            continue
+        vk, hotkey, backend = pressed
+
+        recorder.start()
+        overlay.show("recording", label=f"Listening · {backend.label}")
+        state.status = f"Listening ({backend.label})"
+        tray.set_state("recording", f"Chatterbox - listening · {backend.label}")
+        if config.get("beep", True):
+            beep(880, 40)  # tone plays after the stream is live, so "go" is honest
+        print(f"[{backend.label}] recording...", end="", flush=True)
+
+        started = time.monotonic()
+        while win_input.is_key_down(vk):
+            time.sleep(POLL_SECONDS)
+            if time.monotonic() - started > max_seconds:
+                print(" (hit max length)", end="")
+                break
+
+        audio = recorder.stop()
+        overlay.level = 0.0
+        seconds = len(audio) / RATE
+        if config.get("beep", True):
+            beep(660, 40)
+
+        if seconds < min_seconds:
+            print(f" too short ({seconds:.2f}s), ignoring")
+            overlay.hide()
+            tray.set_state("idle")
+            win_input.wait_for_key_release(vk)
+            continue
+
+        overlay.show("transcribing", label=f"Transcribing · {backend.label}")
+        state.status = f"Transcribing ({backend.label})"
+        tray.set_state("transcribing", f"Chatterbox - transcribing · {backend.label}")
+        print(f" {seconds:.1f}s, transcribing...", end="", flush=True)
+        samples = audio.astype(np.float32).flatten() / 32768.0
+        t0 = time.perf_counter()
+        try:
+            raw = backend.transcribe(samples, hotwords=hotwords)
+        except Exception as exc:
+            print(f" failed: {type(exc).__name__}: {exc}")
+            overlay.show("error", label=type(exc).__name__, hide_after=2.5)
+            tray.set_state("idle")
+            continue
+        elapsed = time.perf_counter() - t0
+
+        if recorder.overflowed:
+            print(" [audio dropouts - CPU was busy]", end="")
+
+        text = cleanup.clean(
+            raw,
+            fillers=config.get("fillers", []),
+            replacements=config.get("replacements", {}),
+            capitalise=config.get("capitalise", True),
+            trailing_space=config.get("trailing_space", True),
+        )
+        print(f" {elapsed:.1f}s ({seconds / elapsed:.1f}x realtime)")
+
+        write_log(log_mode, {
+            "time": datetime.now().isoformat(timespec="seconds"),
+            "backend": backend.label,
+            "hotkey": hotkey,
+            "audio_s": round(seconds, 2),
+            "latency_s": round(elapsed, 2),
+            "speed_x": round(seconds / elapsed, 1) if elapsed else None,
+            "words": len(text.split()),
+            "text": text.strip(),
+        })
+
+        if args.save_audio:
+            utterance += 1
+            out = ROOT / "samples" / f"utterance_{utterance:03d}.wav"
+            out.parent.mkdir(exist_ok=True)
+            with wave.open(str(out), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(RATE)
+                w.writeframes(audio.tobytes())
+            print(f"  saved {out.name}")
+
+        if not text:
+            print("  (nothing recognised)")
+            overlay.show("error", label="Nothing heard", hide_after=2.0)
+            tray.set_state("idle")
+            continue
+
+        print(f"  {text.strip()}")
+        # Our synthetic Ctrl+V must not collide with a still-held trigger key.
+        win_input.wait_for_key_release(vk)
+        if deliver(text, config):
+            overlay.show("done", label=f"Pasted · {backend.label}", hide_after=1.0)
+        else:
+            overlay.show("error", label="Paste failed", hide_after=2.5)
+        state.status = "Ready"
+        tray.set_state("idle")
+
+    print("Dictation loop ended.")
+
+
+def resolve_config_path(requested):
+    """config.json is gitignored, so a fresh clone won't have one. Fall back to
+    the shipped example rather than failing with a bare FileNotFoundError."""
+    path = Path(requested)
+    if path.exists():
+        return path
+    example = ROOT / "config.example.json"
+    if path == ROOT / "config.json" and example.exists():
+        print(f"No {path.name} yet - using {example.name}.")
+        print(f"Copy it to {path.name} to set your own vocabulary and hotkeys.")
+        return example
+    raise SystemExit(f"No config file at {path}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=str(ROOT / "config.json"))
+    ap.add_argument("--model", help="override the model on every profile")
+    ap.add_argument("--no-overlay", action="store_true", help="hide the lozenge")
+    ap.add_argument("--no-tray", action="store_true", help="hide the tray icon")
+    ap.add_argument("--save-audio", action="store_true",
+                    help="also write each utterance to samples/ for debugging")
+    args = ap.parse_args()
+
+    # Do this before anything can fail, so startup errors reach flow.log even
+    # when launched by pythonw.exe with no console to print to.
+    sys.stdout = Tee(sys.stdout, CONSOLE_LOG)
+    sys.stderr = Tee(sys.stderr, CONSOLE_LOG)
+    print(f"\n=== started {datetime.now().isoformat(timespec='seconds')} ===")
+
+    config = load_config(resolve_config_path(args.config))
+    if args.model:
+        config["model"] = args.model
+        for profile in config.get("profiles", []):
+            profile.pop("model", None)
+    if args.no_overlay:
+        config["overlay"] = False
+    if args.no_tray:
+        config["tray"] = False
+
+    state = AppState()
+    overlay = Overlay(config) if config.get("overlay", True) else NullOverlay()
+
+    summary = "   ".join(
+        f"{p.get('hotkey', '?').replace('_', ' ').title()}: {p.get('label', p.get('backend'))}"
+        for p in config.get("profiles", [])
+    )
+    tray = Tray(state, config, summary) if config.get("tray", True) else NullTray()
+
+    state.on_shutdown(overlay.stop)
+    state.on_shutdown(tray.stop)
+
+    def worker():
+        try:
+            dictation_loop(config, args, overlay, state, tray)
+        except SystemExit as exc:
+            print(f"\n{exc}")
+        except Exception as exc:
+            import traceback
+            print(f"\nDictation loop stopped: {type(exc).__name__}: {exc}")
+            traceback.print_exc()
+        finally:
+            # Whatever happened, don't leave a tray icon behind with no app.
+            state.request_shutdown()
+
+    threading.Thread(target=worker, daemon=True).start()
+    if config.get("tray", True):
+        threading.Thread(target=tray.run, daemon=True).start()
+
+    try:
+        overlay.run()  # blocks on the Tk event loop; no-op without the overlay
+        # Without the overlay there is nothing blocking the main thread, so wait
+        # here instead. Also the path taken after the overlay loop exits.
+        while not state.shutdown.wait(0.2):
+            pass
+    except KeyboardInterrupt:
+        print("\nStopped.")
+        state.request_shutdown()
+
+
+if __name__ == "__main__":
+    main()

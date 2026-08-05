@@ -1,0 +1,418 @@
+# Chatterbox — a local dictation hotkey
+
+A fully offline replacement for Wispr Flow's core loop: hold a key, talk, get text
+pasted into whatever app has focus. Nothing leaves the machine after the one-off
+model download.
+
+## Run it
+
+```powershell
+cd chatterbox
+.\.venv\Scripts\python.exe flow.py
+```
+
+Two backends load together, each on its own key:
+
+| Hold | Backend | When |
+|---|---|---|
+| **Right Ctrl** | Parakeet TDT int8 | **Default for everything.** Measured 2.5x faster than Whisper on real speech, equally accurate, and better punctuated — it produced the question mark and clause comma Whisper missed. |
+| **Right Alt** | Whisper `small.en` | When dictating an unusual name. The only backend that accepts the `vocabulary` list as hotwords, so it can be biased towards a word it would otherwise mishear. Parakeet has no prompt to bias, so for it only `replacements` apply — and those correct text after the fact rather than helping it hear correctly. |
+
+**Moonshine was removed.** Fastest by a whisker, but it hallucinated a sentence that was
+never spoken — recoverable in a note, not in client correspondence. Re-add it by putting
+the profile back in `config.json`; the comment there has the exact line.
+
+The overlay shows which backend is running, and every utterance is appended to
+`dictation_log.jsonl`. `compare.py` summarises latency by utterance length and
+punctuation density per backend, and can score a known passage.
+
+Right Shift is deliberately unused: holding Shift for 8 seconds can trigger Windows
+FilterKeys. Right Alt is AltGr on a UK layout but types nothing when held alone.
+
+Because the log contains your transcripts, it's announced at startup and gitignored.
+Set `"log": "metrics"` for timings without text, or `"off"` for nothing.
+
+## Tray icon and launching at login
+
+A microphone appears in the notification area, colour-matched to the overlay: grey
+idle, red recording, amber transcribing, dark grey paused. Right-click for the current
+status, which key maps to which backend, **Pause dictation**, **Open config.json**,
+**Open log** and **Quit**.
+
+```powershell
+.\.venv\Scripts\python.exe install_startup.py            # launch at login
+.\.venv\Scripts\python.exe install_startup.py --status
+.\.venv\Scripts\python.exe install_startup.py --remove
+```
+
+That writes `Chatterbox.lnk` to your own Startup folder — no admin rights, no registry
+keys, no scheduled task. You can delete it from Explorer by hand instead if you'd
+rather not trust the script.
+
+The shortcut runs **pythonw.exe**, so no console window appears. Everything that would
+have been printed goes to `flow.log` instead, which is where to look if the tray icon
+never shows up. `flow.log` is appended to, not truncated, and each run starts with a
+timestamped `=== started ... ===` line.
+
+`"tray": false` in config, or `--no-tray`, disables the icon — but don't do that if you
+launch at login, or you'll have a running process with no way to reach it short of Task
+Manager.
+
+Two dependencies arrived with the tray: `pystray` and `pillow`. That's a deliberate
+exception to this project's otherwise dependency-free approach — a Win32 tray icon needs
+a window class, a window procedure and its own message loop, and hand-rolling that in
+ctypes invites an icon that won't disappear on exit. Neither package sits in the path
+that touches your keystrokes or clipboard; that stays pure ctypes.
+
+Wait for `Ready`, then hold **Right Ctrl**, speak, and release. A rising beep means
+the mic is live; a falling beep means it's stopped. Text is pasted at your cursor.
+Ctrl+C to quit. All settings live in `config.json`.
+
+Useful flags: `--model tiny.en` to try a different model without editing config,
+`--save-audio` to keep each utterance in `samples/` for debugging a misrecognition,
+`--no-overlay` for console output only.
+
+## The on-screen lozenge
+
+A small pill appears at the bottom centre of the primary screen while dictation is
+active, and hides itself when idle:
+
+| State | Shows |
+|---|---|
+| Loading model | grey dot, at startup only |
+| Listening | red breathing dot, plus a live input level meter |
+| Transcribing | amber dot |
+| Pasted | green dot, then hides after 1s |
+| Error | red dot with the reason, then hides |
+
+The level meter is the useful part: it moves with your actual voice, so a muted or
+wrong-input mic is obvious immediately rather than after a failed transcription.
+
+Two Windows flags make it safe to have on screen. `WS_EX_NOACTIVATE` stops it taking
+keyboard focus — without that, our synthetic Ctrl+V would land in the lozenge instead
+of your document, breaking the app rather than merely looking untidy. `WS_EX_TRANSPARENT`
+makes it click-through so it can never intercept a mouse click. If either can't be
+applied, the app prints a warning rather than degrading silently.
+
+Tune with `overlay_offset_y` (pixels up from the bottom — raise it for a tall taskbar
+or large display scaling) and `overlay_width`. Set `"overlay": false` to disable.
+See it on its own with `.\.venv\Scripts\python.exe overlay.py`, which cycles every state.
+
+Note it appears on the **primary** monitor. With your DisplayLink docks that may not be
+the screen you're typing on; moving it to the active window's monitor isn't done yet.
+
+## Why this shape
+
+| Concern | How this addresses it |
+|---|---|
+| Transcripts leaving the machine | No network calls at runtime. Verifiable: add an outbound firewall block rule for `.venv\Scripts\python.exe` and confirm it still works. |
+| Installing third-party software | No installer, service, driver or admin rights. A venv plus scripts you can read. The hotkey, clipboard and paste use `ctypes` against the Windows API directly, so there are no third-party packages in the path that touches your keystrokes. |
+| Mic left listening | The stream is opened on key-down and closed on key-up. Windows' mic-in-use indicator is therefore honest about when we're recording. Audio is never written to disk unless you pass `--save-audio`. |
+| Clipboard clobbered | Previous clipboard *text* is restored ~0.4s after pasting. See limitations below. |
+
+## Measured performance on this laptop
+
+Intel Core Ultra 7 165U, 15.5 GB RAM, integrated graphics only — no CUDA. Latency for
+4.7s of audio, model already warm, int8 on CPU:
+
+| Model | Threads | Latency | Speed | Warm load |
+|---|---|---|---|---|
+| tiny.en | auto | 0.91s | 5.1x realtime | ~1s |
+| distil-small.en | auto | 3.58s | 1.3x | ~2.5s |
+| **small.en** | **8** | **3.48s** | **1.3x** | **2.5s** |
+| large-v3-turbo | 6 | 12.08s | 0.4x | 5.5s |
+| distil-large-v3 | auto | 19.62s | 0.2x | ~6s |
+
+Two findings worth keeping:
+
+**Thread count matters and more is not better.** 14 threads is slower than 8. This is a
+hybrid CPU — 2 performance cores and 8 slower efficiency ones — and CTranslate2's
+automatic choice assumes homogeneous cores, so work spread onto E-cores leaves every
+thread waiting on the slowest. Hence `cpu_threads: 8` in config.
+
+**The large models are architecturally wrong for this chip, not just slow.** Whisper
+decodes one token at a time, and a 15W part doesn't have the single-core clock for it.
+`small.en` is the practical ceiling here; no amount of tuning brings turbo under 10s.
+
+Accuracy is still unmeasured on real speech — see below.
+
+## Backend scaling
+
+From `scaling.py`, on synthetic speech. Latency generalises; the accuracy of these
+clips does not.
+
+| Audio | Whisper small.en | Parakeet TDT int8 | Moonshine base |
+|---|---|---|---|
+| 3s | 3.11s | 0.85s | **0.63s** |
+| 6s | 2.97s | 1.23s | **0.76s** |
+| 10s | 3.42s | 1.64s | **1.54s** |
+| 15s | 5.58s | 4.28s | **3.98s** |
+| 20s | 8.46s | 4.67s | **4.07s** |
+| 25s | 8.16s | 5.57s | **5.21s** |
+| 30s | 9.83s | 6.62s | **5.94s** |
+
+**Moonshine is fastest at every length measured, Parakeet second, Whisper slowest
+throughout.** Whisper's curve is flatter — it grows ~3x for 10x the audio, against
+roughly linear growth for the other two — but it starts so much higher that it never
+catches up inside 30 seconds. Any crossover is beyond the measured range and beyond
+normal dictation length, so treat it as extrapolation rather than fact.
+
+**Treat the absolute numbers as indicative only.** Repeat runs of the identical 15s
+clip gave Moonshine 2.03s and 3.98s — a 2x spread. This is a 15W chip sharing a laptop
+with VS Code, Slack, Chrome and Teams, and inference latency moves with whatever else
+is running. The *ordering* was stable across runs; the magnitudes were not.
+
+The corollary matters in practice: dictating during a busy call will be slower than
+any table here suggests.
+
+## If the hotkey doesn't seem to work
+
+```powershell
+.\.venv\Scripts\python.exe keycheck.py
+```
+
+Runs an automatic check that synthesises a keypress and confirms we detect it, then
+watches for 30s and prints the virtual-key code of every key you press. If Right Ctrl
+reports `0xA3`, detection is working and the problem is that `flow.py` wasn't listening.
+
+Things to confirm, in the order they usually go wrong:
+
+- The console must show `Hold RIGHT CTRL and speak` — before that line appears, the
+  model is still loading and keypresses are ignored.
+- Hold the key for at least 0.3s. Shorter is discarded as an accidental tap, though
+  the console still says `too short, ignoring`.
+- It's Right Ctrl *on its own*, not Ctrl combined with anything.
+- You should hear a rising beep. No beep means the app isn't listening.
+
+`keycheck.py --hold 2.0` synthesises the hotkey held down, which drives a running
+`flow.py` without a human at the keyboard — useful for testing the whole pipeline.
+Pair it with `config.test.json`, which disables pasting so an automated test can't
+inject text into whatever window has focus.
+
+## Publishing to GitHub
+
+The repository is set up and everything is staged. What's deliberately **not** tracked:
+
+| Excluded | Why |
+|---|---|
+| `config.json` | Your vocabulary, colleagues' names, device indices. `config.example.json` ships instead. |
+| `dictation_log.jsonl` | Everything you've dictated. |
+| `flow.log` | Console output, including anything a crash printed. |
+| `samples/` | Recordings of your voice. |
+| `results.md`, `results.json` | Benchmark output, specific to one machine. |
+| `.venv/` | Hardcodes absolute paths; useless on another machine. |
+
+Verify before pushing, every time:
+
+```powershell
+git status --short          # nothing unexpected
+git check-ignore -v config.json dictation_log.jsonl flow.log
+```
+
+Then:
+
+```powershell
+git commit -m "Local dictation hotkey for Windows"
+gh repo create <name> --public --source=. --push
+```
+
+`gh repo create --private` if you'd rather share by invitation. For friends on other
+machines, a private repo plus `setup.ps1` is the whole distribution story.
+
+### What a recipient does
+
+```powershell
+git clone <url>
+cd <folder>
+powershell -ExecutionPolicy Bypass -File setup.ps1
+```
+
+That builds the environment, creates `config.json` from the example, downloads ~1.1 GB
+of models and runs the self-tests. They need Python 3.10+ and Windows. No admin rights.
+
+### Model licensing
+
+No model weights are in the repository — each downloads from Hugging Face on first use.
+But if you publish this, the models it pulls are separately licensed by NVIDIA and
+OpenAI respectively, and **worth checking yourself** rather than taking my word for it,
+particularly if anyone might use it commercially. `LICENSE` notes this; the MIT terms
+there cover only the code in this repository.
+
+## Sharing this with someone else
+
+```powershell
+powershell -ExecutionPolicy Bypass -File setup.ps1
+powershell -ExecutionPolicy Bypass -File setup.ps1 -NoMoonshine   # much smaller
+```
+
+Send the folder **excluding `.venv` and `samples/`** — that's 252 KB of scripts.
+`setup.ps1` builds the environment on the recipient's machine, downloads the models
+and runs the self-tests. It needs no admin rights.
+
+What they need and what it costs:
+
+| | |
+|---|---|
+| Python 3.10+ | The per-user installer from python.org needs no admin |
+| Disk, environment | ~650 MB, or far less with `-NoMoonshine` |
+| Disk, models | ~1.1 GB, downloaded on first run into their user profile |
+| Platform | Windows only — the hotkey, clipboard and paste all use Win32 |
+
+**Never copy `.venv`.** It hardcodes absolute paths and won't work elsewhere.
+
+**They must edit `config.json`.** The `vocabulary` and `replacements` lists are tuned
+to one person's jargon and colleagues' names, and `input_device` may need setting.
+
+### Honest limits on sharing
+
+Fine for a technically comfortable colleague. Awkward for anyone else, for reasons
+that aren't really fixable:
+
+- **Running a PowerShell setup script and a Python app is a real barrier** for most
+  people, however good the script is.
+- **Packaging it as a single .exe reintroduces the problem it was built to solve.**
+  PyInstaller would remove the Python prerequisite, but produces a large unsigned
+  executable — and an unsigned binary of unknown provenance is *harder* to justify to
+  IT than a commercial tool with a compliance page, not easier.
+- **You become the support desk.** There are no updates and no vendor. When a
+  dependency update breaks it, the person who shared it does the fixing.
+- **Distributing it may need a conversation with IT anyway.** It records audio and
+  synthesises keystrokes into other applications. The data never leaves the machine,
+  which is the substantive point, but informally distributing such a tool across an
+  organisation is a different question from running your own.
+
+### Disk footprint
+
+The model cache in `~/.cache/huggingface/hub` now holds only what's in use:
+
+```
+models--istupakov--parakeet-tdt-0.6b-v2-onnx     631 MB
+models--Systran--faster-whisper-small.en         464 MB
+```
+
+Benchmarking left ~3.6 GB of unused models behind — `large-v3-turbo`,
+`distil-large-v3`, `distil-small.en`, `tiny.en` and Moonshine — which have been
+deleted. Anything a benchmark needs re-downloads automatically, so `benchmark.py`
+and `scaling.py` still work; they'll just be slow the first time.
+
+The `useful-moonshine-onnx` package is still installed and still pulls librosa,
+numba, scipy and scikit-learn. To reclaim that too, delete `.venv` and re-run
+`setup.ps1 -NoMoonshine`.
+
+## Checking whether it's already running
+
+One running app shows up as **two processes**, which is misleading if you're hunting
+for duplicates. The venv's `Scripts\pythonw.exe` is a stub that launches the base
+interpreter as a child, so you see both:
+
+```
+PID 42756  .venv\Scripts\pythonw.exe flow.py        <- stub
+PID 2840   ...\Python312\pythonw.exe flow.py        <- the actual app, child of 42756
+```
+
+Only the child runs your code. To count real instances, count the ones whose parent
+isn't also a `pythonw.exe` running `flow.py`:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" |
+  Where-Object { $_.CommandLine -like '*flow.py*' } |
+  Select-Object ProcessId, ParentProcessId, CommandLine
+```
+
+Genuine duplicates are worth avoiding — both would answer the hotkey and both would
+paste. The tray icon is the simpler check: two icons means two apps.
+
+## Microphone timing
+
+The host API buffers before delivering its first callback, so audio from the moment
+you press the key can be lost. Measured with `audio_latency.py` on this machine:
+
+| Configuration | Lost at start |
+|---|---|
+| MME default | 128ms |
+| `latency='low'` | 115ms |
+| DirectSound | 137ms |
+| WASAPI at 16 kHz | fails — the device rejects that sample rate |
+| Reused stream, after first use | 24ms |
+
+`mic_mode` in config chooses the trade-off:
+
+- **`on_demand`** (default) opens the mic on key-down and closes it on key-up, so
+  Windows' mic-in-use indicator is truthful about exactly when we're listening. Costs
+  ~130ms at the start. Waiting for the beep covers it in practice, since human reaction
+  time exceeds the loss.
+- **`warm`** keeps one stream open for the life of the process — captures the full
+  utterance, but the mic indicator stays permanently lit.
+
+`tail_ms` (default 120) waits for in-flight buffers after you release, which stops the
+last word being clipped too. Verified end-to-end: holding the key for exactly 2.0s now
+captures 1.8–1.9s in `on_demand` and a full 2.0s in `warm`, against 1.6s before.
+
+## Limitations, honestly
+
+- **Clipboard restore is text-only.** If your clipboard held an image or files when you
+  dictate, that content is lost. Fixable by enumerating all clipboard formats; not done yet.
+- **Won't work over an elevated window.** `GetAsyncKeyState` and `SendInput` can't reach
+  a process running as administrator. Nothing to be done short of running as admin too.
+- **Right Ctrl isn't suppressed.** We poll rather than hook, so the app with focus also
+  sees Ctrl held. Harmless alone, but don't pick a trigger key that types something.
+- **First word can clip** if you speak the instant you press. Wait for the beep.
+- **Filler stripping is blunt.** `fillers` in config is a plain word list. Keep it to
+  genuine noise — anything meaningful in context will be removed wherever it appears.
+- **The lozenge only appears on the primary monitor.** It doesn't follow the focused
+  window to another screen.
+
+## Benchmarking
+
+```powershell
+.\.venv\Scripts\python.exe record_sample.py   # read the two passages aloud
+.\.venv\Scripts\python.exe benchmark.py       # time and score every model
+.\.venv\Scripts\python.exe threads_sweep.py   # find the best thread count
+.\.venv\Scripts\python.exe selftest.py        # check the plumbing
+```
+
+`record_sample.py` records you reading the fixed passages in `passages/`. Because the
+expected text is known, `benchmark.py` scores word error rate against it rather than
+relying on impressions.
+
+**`samples/tts.wav` is Windows text-to-speech, used to validate the harness. Its latency
+figures are representative; its accuracy figures are not** — every model scored 0.0% WER
+on it, which tells you only that synthetic speech is too clean to discriminate. Real
+accuracy numbers need your voice.
+
+## Layout
+
+```
+flow.py             the app
+config.json         hotkeys, backends, vocabulary, replacements, overlay, tray
+config.test.json    diagnostic config with pasting disabled
+backends.py         Whisper / Parakeet / Moonshine behind one interface
+win_input.py        keyboard polling, clipboard, synthetic Ctrl+V (ctypes only)
+overlay.py          the status lozenge (tkinter; run directly for a demo)
+tray.py             notification-area icon and menu
+cleanup.py          filler stripping, replacements, capitalisation
+install_startup.py  add or remove the login shortcut
+selftest.py         plumbing checks that need no mic
+keycheck.py         diagnose a hotkey that isn't triggering
+audio_latency.py    measure how much audio the mic loses at the start
+benchmark.py        latency + word error rate per Whisper model
+scaling.py          how each backend's latency grows with utterance length
+threads_sweep.py    thread count tuning
+compare.py          summarise dictation_log.jsonl; score against a passage
+wer.py              word error rate, shared by benchmark.py and compare.py
+passages/           fixed text to read, so accuracy is measurable
+samples/            recorded audio (gitignored — it's your voice)
+flow.log            console output, especially when launched without a console
+```
+
+## Possible next steps
+
+1. **Measure accuracy on your voice.** Everything else is guesswork until then. If
+   `small.en` misreads work vocabulary too often, extend `vocabulary` in config before
+   concluding the model is wrong — hotword biasing is cheap and often enough.
+2. **Purpose-built ASR.** Moonshine and Parakeet are designed for short on-device
+   dictation and skip Whisper's expensive token-by-token decode. Plausibly both faster
+   *and* more accurate than `small.en` here. Still local, still pip-installable.
+3. **OpenVINO offload** to the NPU and Arc iGPU in this chip. Potentially a large
+   speedup, but materially more setup and more to break.
+4. **Tray icon** instead of a console window, plus a Startup shortcut for launch at login.

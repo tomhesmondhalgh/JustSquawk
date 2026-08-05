@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.pyc
+
+# Your own settings: vocabulary, colleagues' names, device choices.
+# config.example.json is the version that ships; copy it to config.json.
+config.json
+
+# Recordings of your own voice
+samples/
+
+# What you actually dictated
+dictation_log.jsonl
+
+# Console output, including anything a crash printed
+flow.log
+
+# Benchmark output, specific to one machine
+results.json
+results.md
