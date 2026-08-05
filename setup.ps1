@@ -18,7 +18,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
-Write-Host "=== Chatterbox setup ===" -ForegroundColor Cyan
+Write-Host "=== JustSquawk setup ===" -ForegroundColor Cyan
 
 # --- Python -----------------------------------------------------------------
 $python = $null
@@ -70,7 +70,7 @@ Write-Host "  installing dependencies (a few minutes)..."
 if ($NoMoonshine) {
     # Skip the optional backend and the heavy scientific stack behind it.
     $lines = Get-Content "requirements.txt" | Where-Object { $_ -notmatch "^useful-moonshine-onnx" }
-    $temp = Join-Path $env:TEMP "chatterbox-requirements.txt"
+    $temp = Join-Path $env:TEMP "justsquawk-requirements.txt"
     [System.IO.File]::WriteAllLines($temp, $lines)
     & $venvPython -m pip install -r $temp
     Remove-Item $temp -ErrorAction SilentlyContinue

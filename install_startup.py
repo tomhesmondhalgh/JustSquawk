@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parent.resolve()
-SHORTCUT_NAME = "Chatterbox.lnk"
+SHORTCUT_NAME = "JustSquawk.lnk"
 
 
 def startup_dir():
@@ -50,7 +50,7 @@ $lnk = $ws.CreateShortcut('{target}')
 $lnk.TargetPath = '{pythonw()}'
 $lnk.Arguments = 'flow.py'
 $lnk.WorkingDirectory = '{ROOT}'
-$lnk.Description = 'Chatterbox - local dictation hotkey'
+$lnk.Description = 'JustSquawk - local dictation hotkey'
 $lnk.WindowStyle = 7
 $lnk.Save()
 """

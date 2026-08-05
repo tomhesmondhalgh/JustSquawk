@@ -1,13 +1,15 @@
-# Chatterbox — a local dictation hotkey
+# JustSquawk — a local dictation hotkey
 
-A fully offline replacement for Wispr Flow's core loop: hold a key, talk, get text
-pasted into whatever app has focus. Nothing leaves the machine after the one-off
-model download.
+Hold a key, talk, get text pasted into whatever app has focus. Runs entirely offline:
+nothing leaves the machine after the one-off model download.
+
+Named for [NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2), the
+speech model doing the work.
 
 ## Run it
 
 ```powershell
-cd chatterbox
+cd justsquawk
 .\.venv\Scripts\python.exe flow.py
 ```
 
@@ -45,7 +47,7 @@ status, which key maps to which backend, **Pause dictation**, **Open config.json
 .\.venv\Scripts\python.exe install_startup.py --remove
 ```
 
-That writes `Chatterbox.lnk` to your own Startup folder — no admin rights, no registry
+That writes `JustSquawk.lnk` to your own Startup folder — no admin rights, no registry
 keys, no scheduled task. You can delete it from Explorer by hand instead if you'd
 rather not trust the script.
 

@@ -66,7 +66,7 @@ if not win_input.user32.IsClipboardFormatAvailable(win_input.CF_UNICODETEXT):
     print("  SKIP  clipboard holds non-text content, not touching it")
 else:
     original = win_input.get_clipboard_text()
-    probe = "chatterbox-selftest-é—✓"  # accents, em dash, tick
+    probe = "justsquawk-selftest-é—✓"  # accents, em dash, tick
     ok = win_input.set_clipboard_text(probe)
     back = win_input.get_clipboard_text()
     check("clipboard write+read preserves unicode", ok and back == probe, repr(back))

@@ -1,4 +1,4 @@
-r"""Chatterbox - hold a key, talk, get text pasted where your cursor is.
+r"""JustSquawk - hold a key, talk, get text pasted where your cursor is.
 
 Runs entirely offline. Several recognition backends can be bound to different
 keys at once, all loaded and warm in one process, so you can compare them on
@@ -275,7 +275,7 @@ def write_log(mode, record):
 def dictation_loop(config, args, overlay, state, tray):
     """Everything except the UI. Runs on a worker thread."""
     overlay.show("loading")
-    tray.set_state("loading", "Chatterbox - loading models")
+    tray.set_state("loading", "JustSquawk - loading models")
     state.status = "Loading models"
     print("Loading backends...")
     bound = resolve_profiles(config)
@@ -312,7 +312,7 @@ def dictation_loop(config, args, overlay, state, tray):
     print(f"\nHold {keys} and speak. {quit_hint}.\n")
 
     state.status = "Ready"
-    tray.set_state("idle", f"Chatterbox - hold {keys}")
+    tray.set_state("idle", f"JustSquawk - hold {keys}")
 
     hotwords = " ".join(config.get("vocabulary", [])) or None
     min_seconds = config.get("min_seconds", 0.3)
@@ -334,7 +334,7 @@ def dictation_loop(config, args, overlay, state, tray):
         recorder.start()
         overlay.show("recording", label=f"Listening · {backend.label}")
         state.status = f"Listening ({backend.label})"
-        tray.set_state("recording", f"Chatterbox - listening · {backend.label}")
+        tray.set_state("recording", f"JustSquawk - listening · {backend.label}")
         if config.get("beep", True):
             beep(880, 40)  # tone plays after the stream is live, so "go" is honest
         print(f"[{backend.label}] recording...", end="", flush=True)
@@ -361,7 +361,7 @@ def dictation_loop(config, args, overlay, state, tray):
 
         overlay.show("transcribing", label=f"Transcribing · {backend.label}")
         state.status = f"Transcribing ({backend.label})"
-        tray.set_state("transcribing", f"Chatterbox - transcribing · {backend.label}")
+        tray.set_state("transcribing", f"JustSquawk - transcribing · {backend.label}")
         print(f" {seconds:.1f}s, transcribing...", end="", flush=True)
         samples = audio.astype(np.float32).flatten() / 32768.0
         t0 = time.perf_counter()

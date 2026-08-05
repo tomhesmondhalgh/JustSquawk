@@ -117,9 +117,9 @@ class Tray:
         import pystray
 
         self.icon = pystray.Icon(
-            "chatterbox",
+            "justsquawk",
             icon=_icon_image("idle"),
-            title="Chatterbox - hold your hotkey to dictate",
+            title="JustSquawk - hold your hotkey to dictate",
             menu=self._build_menu(),
         )
         self._current = "idle"
