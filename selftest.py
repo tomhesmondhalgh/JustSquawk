@@ -50,9 +50,9 @@ out = cleanup.clean("um so the number is uh five",
                     fillers=["um", "uh"], replacements={})
 check("fillers stripped, 'number' intact", out == "So the number is five ", repr(out))
 
-out = cleanup.clean("we used the east framework", fillers=[],
-                    replacements={"east framework": "EAST framework"})
-check("replacement applied", out == "We used the EAST framework ", repr(out))
+out = cleanup.clean("please send me the pdf", fillers=[],
+                    replacements={"pdf": "PDF"})
+check("replacement applied", out == "Please send me the PDF ", repr(out))
 
 out = cleanup.clean("hello   there  , world", fillers=[], replacements={})
 check("whitespace tidied", out == "Hello there, world ", repr(out))

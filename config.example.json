@@ -51,7 +51,7 @@
   "_comment_vocabulary": "Fed to Whisper as hotwords so it biases towards these spellings. Put colleagues' names, project names and jargon here. Has no effect on Parakeet, which has no prompt to bias - use replacements for that.",
   "vocabulary": [],
 
-  "_comment_replacements": "Applied after transcription, case-insensitive, whole words only. Add only mappings that are always safe: a rule turning 'bit' into 'BIT' would wreck 'a bit of'.",
+  "_comment_replacements": "Applied after transcription, case-insensitive, whole words only. Add only mappings that are always safe: a rule turning 'it' into 'IT' would wreck every other sentence you dictate.",
   "replacements": {
     "behavioral": "behavioural",
     "randomized": "randomised",

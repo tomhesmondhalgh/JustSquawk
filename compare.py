@@ -46,28 +46,26 @@ def bucket(seconds):
 BUCKETS = ["under 5s", "5-12s", "12-25s", "over 25s"]
 
 
-# Things a transcript of passages/diagnostic.txt should contain, and the wrong
-# answers actually seen from these models. Checked as substrings on the raw text,
-# because casing and punctuation are exactly what WER throws away.
+# Things a transcript of passages/diagnostic.txt should contain, with plausible
+# wrong answers. Checked as substrings on the raw text, because casing and
+# punctuation are exactly what word error rate throws away.
 DIAGNOSTIC_CHECKS = [
-    ("DfE",             ["DFE", "D F E", "dfe", "DFE."],      "mixed-case acronym"),
-    ("RCT",             ["R C T", "rct"],                      "acronym"),
-    ("EAST",            ["East framework", "east"],            "acronym as a word"),
-    ("BIT",             ["bit ran", "Bit ran"],                "acronym that is also a word"),
-    ("VAT",             ["vat", "V A T"],                      "acronym"),
-    ("attrition",       ["nutrition"],                         "known confusion"),
-    ("1,240",           ["1240", "one thousand"],              "thousands separator"),
-    ("14.5%",           ["14.5 percent", "145"],               "decimal percentage"),
-    ("9%",              ["9 percent"],                         "percentage"),
-    ("£2.3 million",    ["2.3 million pounds", "$2.3"],        "currency symbol"),
-    ("3rd of March",    ["third of March"],                    "ordinal date"),
-    ("18th of April",   ["eighteenth of April"],               "ordinal date"),
-    ("half past four",  [],                                    "spoken time"),
-    ("pre-registered",  ["pre registered", "preregistered"],    "hyphenated compound"),
-    ("randomisation",   ["randomization"],                      "British spelling"),
-    (":",               [],                                     "colon before a list"),
-    (";",               [],                                     "semicolon between list items"),
-    ("?",               [],                                     "question mark at the end"),
+    ("iOS",             ["IOS", "ios", "I O S", "I.O.S."],    "mixed-case acronym"),
+    ("IT team",         ["it team", "I T team"],              "acronym that is also a word"),
+    ("VAT",             ["vat", "V A T"],                     "acronym"),
+    ("attrition",       ["nutrition", "a tradition"],         "commonly misheard"),
+    ("1,240",           ["1240", "one thousand"],             "thousands separator"),
+    ("14.5%",           ["14.5 percent", "145"],              "decimal percentage"),
+    ("9%",              ["9 percent"],                        "percentage"),
+    ("£2.3 million",    ["2.3 million pounds", "$2.3"],       "currency symbol"),
+    ("3rd of March",    ["third of March"],                   "ordinal date"),
+    ("18th of April",   ["eighteenth of April"],              "ordinal date"),
+    ("half past four",  [],                                   "spoken time"),
+    ("pre-approved",    ["pre approved", "preapproved"],      "hyphenated compound"),
+    ("prioritised",     ["prioritized"],                      "British spelling"),
+    (":",               [],                                    "colon before a list"),
+    (";",               [],                                    "semicolon between list items"),
+    ("?",               [],                                    "question mark at the end"),
 ]
 
 
