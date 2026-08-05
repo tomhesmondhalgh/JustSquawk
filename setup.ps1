@@ -12,7 +12,7 @@
 
 param(
     [switch]$SkipModels,
-    [switch]$NoMoonshine
+    [switch]$WithMoonshine
 )
 
 $ErrorActionPreference = "Stop"
@@ -67,17 +67,19 @@ Write-Host "  upgrading pip..."
 & $venvPython -m pip install --upgrade pip --quiet
 
 Write-Host "  installing dependencies (a few minutes)..."
-if ($NoMoonshine) {
-    # Skip the optional backend and the heavy scientific stack behind it.
-    $lines = Get-Content "requirements.txt" | Where-Object { $_ -notmatch "^useful-moonshine-onnx" }
-    $temp = Join-Path $env:TEMP "justsquawk-requirements.txt"
-    [System.IO.File]::WriteAllLines($temp, $lines)
-    & $venvPython -m pip install -r $temp
-    Remove-Item $temp -ErrorAction SilentlyContinue
-} else {
-    & $venvPython -m pip install -r requirements.txt
-}
+& $venvPython -m pip install -r requirements.txt
 if ($LASTEXITCODE -ne 0) { Write-Host "pip install failed" -ForegroundColor Red; exit 1 }
+
+if ($WithMoonshine) {
+    # Optional third backend. Commented out in requirements.txt because it drags
+    # in librosa, numba, llvmlite, scipy and scikit-learn - about 320 MB, roughly
+    # doubling the install - and it was the only backend seen to invent a
+    # sentence that was never spoken.
+    Write-Host "  installing the optional Moonshine backend (~320 MB extra)..."
+    & $venvPython -m pip install useful-moonshine-onnx==20251121
+    if ($LASTEXITCODE -ne 0) { Write-Host "  Moonshine install failed; continuing without it" -ForegroundColor Yellow }
+    else { Write-Host "  add a moonshine profile to config.json to use it - see the comment there" }
+}
 
 # --- Models -----------------------------------------------------------------
 if (-not $SkipModels) {

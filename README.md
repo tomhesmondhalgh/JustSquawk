@@ -244,7 +244,7 @@ there cover only the code in this repository.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File setup.ps1
-powershell -ExecutionPolicy Bypass -File setup.ps1 -NoMoonshine   # much smaller
+powershell -ExecutionPolicy Bypass -File setup.ps1 -WithMoonshine   # optional 3rd backend
 ```
 
 Send the folder **excluding `.venv` and `samples/`** — that's 252 KB of scripts.
@@ -256,14 +256,15 @@ What they need and what it costs:
 | | |
 |---|---|
 | Python 3.10+ | The per-user installer from python.org needs no admin |
-| Disk, environment | ~650 MB, or far less with `-NoMoonshine` |
+| Disk, environment | ~330 MB, or ~650 MB with `-WithMoonshine` |
 | Disk, models | ~1.1 GB, downloaded on first run into their user profile |
 | Platform | Windows only — the hotkey, clipboard and paste all use Win32 |
 
 **Never copy `.venv`.** It hardcodes absolute paths and won't work elsewhere.
 
-**They must edit `config.json`.** The `vocabulary` and `replacements` lists are tuned
-to one person's jargon and colleagues' names, and `input_device` may need setting.
+**They should edit `config.json`.** `setup.ps1` creates it from `config.example.json`,
+which ships with an empty `vocabulary`. Adding your own jargon and colleagues' names is
+what makes Whisper accurate on them, and `input_device` may need setting.
 
 ### Honest limits on sharing
 
@@ -292,14 +293,28 @@ models--istupakov--parakeet-tdt-0.6b-v2-onnx     631 MB
 models--Systran--faster-whisper-small.en         464 MB
 ```
 
-Benchmarking left ~3.6 GB of unused models behind — `large-v3-turbo`,
-`distil-large-v3`, `distil-small.en`, `tiny.en` and Moonshine — which have been
-deleted. Anything a benchmark needs re-downloads automatically, so `benchmark.py`
-and `scaling.py` still work; they'll just be slow the first time.
+Anything a benchmark needs re-downloads automatically, so `benchmark.py` and
+`scaling.py` still work; they'll just be slow the first time.
 
-The `useful-moonshine-onnx` package is still installed and still pulls librosa,
-numba, scipy and scikit-learn. To reclaim that too, delete `.venv` and re-run
-`setup.ps1 -NoMoonshine`.
+The environment is ~330 MB. `-WithMoonshine` roughly doubles that, because the package
+drags in librosa, numba, llvmlite, scipy and scikit-learn — about 320 MB for one
+optional backend.
+
+## Which backends ship
+
+Parakeet and Whisper are installed and enabled. **Moonshine is neither**, but the code
+for it remains, so it's two steps to add:
+
+1. `pip install useful-moonshine-onnx`, or re-run `setup.ps1 -WithMoonshine`
+2. Add its profile to `config.json` — the exact line is in the comment there
+
+`backends.py` imports each backend lazily inside its constructor, so an uninstalled one
+costs nothing: `flow.py` reports which profile it couldn't load and carries on with the
+rest, rather than failing to start.
+
+It's excluded by default because it invented a sentence that was never spoken during
+testing. It was also marginally the fastest, so it may suit throwaway notes — just not
+anything you'd send to someone.
 
 ## Checking whether it's already running
 
