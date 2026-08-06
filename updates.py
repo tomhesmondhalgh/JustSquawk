@@ -164,20 +164,33 @@ class Updater:
                 return False, "Something else is already running."
             self.busy = "updating"
         try:
+            print(f"  update: installing, from {self.root}")
+            ok, head = _git(self.root, "log", "-1", "--format=%h %s")
+            print(f"  update: currently at {head}")
             ok, dirty = _git(self.root, "status", "--porcelain", strip=False)
             if not ok:
                 self.problem = "cannot read the working tree"
                 return False, f"Could not read the working tree.\n{dirty[:120]}"
-            if dirty.strip():
-                # Porcelain lines are "XY path", and an unstaged edit starts
-                # with a space - so strip() before slicing eats the first
-                # letter of the filename.
-                lines = [line for line in dirty.splitlines() if line.strip()]
-                count = len(lines)
-                files = ", ".join(line[3:] for line in lines[:3])
-                self.problem = f"{count} local change(s) block updating"
-                return False, (f"{count} file(s) changed here and not committed, "
-                               f"so updating would overwrite them:\n{files}")
+
+            # Only files the update would actually overwrite matter. Refusing on
+            # any modification at all is stricter than git itself, and blocks
+            # updates over edits that have nothing to do with what is incoming.
+            # Porcelain lines are "XY path"; an unstaged edit begins with a
+            # space, so never strip before slicing.
+            modified = {line[3:].strip().strip('"')
+                        for line in dirty.splitlines() if line.strip()}
+            ok, incoming = _git(self.root, "diff", "--name-only", "HEAD..@{u}")
+            arriving = {line.strip() for line in incoming.splitlines() if line.strip()}
+            clashing = sorted(modified & arriving)
+            if clashing:
+                self.problem = f"{len(clashing)} local change(s) block updating"
+                return False, (
+                    f"{len(clashing)} file(s) changed here would be overwritten "
+                    f"by the update:\n{', '.join(clashing[:4])}\n"
+                    f"Commit or discard them, then try again.")
+            if modified:
+                print(f"  update: {len(modified)} unrelated local change(s), "
+                      f"continuing: {', '.join(sorted(modified)[:5])}")
 
             requirements = self.root / "requirements.txt"
             before = (hashlib.sha256(requirements.read_bytes()).hexdigest()
@@ -187,9 +200,25 @@ class Updater:
             # produce a merge commit.
             ok, output = _git(self.root, "pull", "--ff-only")
             if not ok:
-                first = output.splitlines()[0] if output else "unknown error"
+                # The whole of git's complaint goes to flow.log: the tray can
+                # only show a line, and a truncated message is often the one
+                # thing that would have explained the failure.
+                print("  update: git pull --ff-only failed")
+                for line in output.splitlines():
+                    print(f"    | {line}")
                 self.problem = "pull failed"
-                return False, f"Could not pull.\n{first[:160]}"
+                lowered = output.lower()
+                if "fast-forward" in lowered or "diverg" in lowered:
+                    return False, ("This copy has commits that GitHub doesn't, so "
+                                   "it can't fast-forward. Push or discard them "
+                                   "first.\nSee Open log for details.")
+                # git leads with "hint:" lines; the fatal/error line is the one
+                # that actually says what went wrong.
+                lines = [line for line in output.splitlines() if line.strip()]
+                reason = next((line for line in lines
+                               if line.startswith(("fatal:", "error:"))),
+                              lines[0] if lines else "unknown error")
+                return False, f"Could not pull.\n{reason[:160]}\nSee Open log for details."
 
             after = (hashlib.sha256(requirements.read_bytes()).hexdigest()
                      if requirements.exists() else "")
