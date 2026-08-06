@@ -34,8 +34,8 @@
   "min_seconds": 0.3,
   "max_seconds": 120,
 
-  "_comment_silence": "In toggle mode, stop by itself after this many seconds of silence once you have actually said something, so a latched recording you forget about doesn't run to max_seconds. 0 disables it. threshold_rms is the level counted as speech.",
-  "silence_stop_seconds": 3.0,
+  "_comment_silence": "In toggle mode, stop by itself after this many seconds of silence once you have actually said something, so a latched recording you forget about doesn't run to max_seconds. Long enough to think mid-sentence without being cut off. 0 disables it. threshold_rms is the level counted as speech.",
+  "silence_stop_seconds": 10.0,
   "silence_threshold_rms": 0.012,
 
   "paste": true,

@@ -105,13 +105,18 @@ class Tray:
                 break
         return out
 
-    def _recent_menu(self):
+    def _recent_items(self):
+        """Items for the Recent submenu, rebuilt every time the menu opens.
+
+        pystray calls this because the Menu was constructed with a single
+        callable; a Menu built from fixed items would freeze whatever existed
+        at startup.
+        """
         import pystray
 
         entries = self._recent()
         if not entries:
-            return pystray.Menu(
-                pystray.MenuItem("Nothing yet", None, enabled=False))
+            return (pystray.MenuItem("Nothing yet", None, enabled=False),)
 
         def copier(text):
             def action(*_):
@@ -124,11 +129,11 @@ class Tray:
         for text in entries:
             label = text if len(text) <= RECENT_CHARS else text[:RECENT_CHARS - 1] + "…"
             items.append(pystray.MenuItem(label.replace("\n", " "), copier(text)))
-        return pystray.Menu(*items)
+        return tuple(items)
 
     # ------------------------------------------------------------- devices
 
-    def _device_menu(self):
+    def _device_items(self):
         import pystray
         import sounddevice as sd
 
@@ -136,18 +141,21 @@ class Tray:
             devices = sd.query_devices()
             default_index = sd.default.device[0]
         except Exception as exc:
-            return pystray.Menu(
-                pystray.MenuItem(f"Unavailable: {exc}", None, enabled=False))
+            return (pystray.MenuItem(f"Unavailable: {exc}", None, enabled=False),)
 
         items = []
 
         def chooser(index):
             def action(*_):
+                # Check it actually works before saving: not every host API
+                # accepts 16 kHz mono, and a picker that offers a device which
+                # then fails to open is worse than no picker.
+                if self.on_device_change and not self.on_device_change(index):
+                    return
                 self.config["input_device"] = index
                 save_setting("input_device", index)
-                if self.on_device_change:
-                    self.on_device_change(index)
-                name = "system default" if index is None else sd.query_devices(index)["name"]
+                name = ("system default" if index is None
+                        else sd.query_devices(index)["name"])
                 print(f"  microphone set to {name}")
             return action
 
@@ -156,21 +164,39 @@ class Tray:
 
         items.append(pystray.MenuItem("System default", chooser(None),
                                       checked=is_chosen(None), radio=True))
+
+        # Show one host API's view rather than all of them. The same microphone
+        # appears under MME, DirectSound, WASAPI and WDM-KS, and MME is the one
+        # measured to accept the 16 kHz mono capture this app uses - WASAPI
+        # rejects that rate on at least one microphone here.
+        candidates = [(i, d) for i, d in enumerate(devices)
+                      if d["max_input_channels"] >= 1]
+        preferred = [(i, d) for i, d in candidates
+                     if "mme" in sd.query_hostapis(d["hostapi"])["name"].lower()]
+        if preferred:
+            candidates = preferred
+
         seen = set()
-        for index, device in enumerate(devices):
-            if device["max_input_channels"] < 1:
+        for index, device in candidates:
+            name = device["name"].strip()
+            lowered = name.lower()
+            # Not microphones: loopbacks, the null mapper, and output devices
+            # that report input channels under some drivers.
+            if any(junk in lowered for junk in (
+                    "sound mapper", "stereo mix", "pc speaker",
+                    "primary sound capture", "wave out", "output")):
                 continue
-            # One entry per physical microphone: the same device appears under
-            # MME, DirectSound and WASAPI, which would be three identical lines.
-            name = device["name"]
-            if name in seen:
+            # MME truncates names to 31 characters, so the same device can
+            # appear twice spelled differently. Compare on the truncated form.
+            key = lowered[:28]
+            if key in seen:
                 continue
-            seen.add(name)
+            seen.add(key)
             marker = " (default)" if index == default_index else ""
             items.append(pystray.MenuItem(
                 f"{name}{marker}", chooser(index),
                 checked=is_chosen(index), radio=True))
-        return pystray.Menu(*items)
+        return tuple(items)
 
     # ---------------------------------------------------------------- menu
 
@@ -195,11 +221,11 @@ class Tray:
                 "Pause dictation", self._toggle_pause,
                 checked=lambda _: self.state.paused.is_set(),
             ),
-            # Callables, not fixed menus: pystray re-evaluates them each time the
-            # menu opens, so the list is current rather than whatever existed at
-            # startup.
-            pystray.MenuItem("Recent", self._recent_menu),
-            pystray.MenuItem("Microphone", self._device_menu),
+            # A submenu only exists when the action IS a Menu; handing pystray a
+            # callable makes an ordinary clickable item instead. Menu(callable)
+            # is how it takes dynamic contents, rebuilt each time it opens.
+            pystray.MenuItem("Recent", pystray.Menu(self._recent_items)),
+            pystray.MenuItem("Microphone", pystray.Menu(self._device_items)),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Open config.json", self._open_config),
             pystray.MenuItem("Open log", self._open_log),

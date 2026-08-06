@@ -167,9 +167,13 @@ class Recorder:
         return self.stream
 
     def set_device(self, device):
-        """Switch microphone. Any open stream is closed so the next recording
-        opens the new device."""
-        self.device = device
+        """Switch microphone, keeping the old one if the new one won't open.
+
+        Not every host API accepts 16 kHz mono - WASAPI rejects it on some
+        microphones - so the device is proved before it is adopted.
+        """
+        sd.check_input_settings(device=device, channels=1, samplerate=RATE)
+        previous = self.device
         if self.stream is not None:
             try:
                 self.stream.stop()
@@ -177,7 +181,12 @@ class Recorder:
             except Exception:
                 pass
             self.stream = None
-        self.prime()
+        self.device = device
+        try:
+            self.prime()
+        except Exception:
+            self.device = previous
+            raise
 
     def prime(self):
         """In warm mode the very first start still pays the full buffering cost,
@@ -616,11 +625,17 @@ def main():
         for p in config.get("profiles", [])
     )
     def change_device(index):
-        if state.recorder is not None:
-            try:
-                state.recorder.set_device(index)
-            except Exception as exc:
-                print(f"  ! could not switch microphone: {type(exc).__name__}: {exc}")
+        """Returns True only if the new device is usable, so the tray doesn't
+        save a setting that would break recording."""
+        if state.recorder is None:
+            return False
+        try:
+            state.recorder.set_device(index)
+            return True
+        except Exception as exc:
+            print(f"  ! could not switch microphone: {type(exc).__name__}: {exc}")
+            print("    keeping the previous one")
+            return False
 
     tray = (Tray(state, config, summary, on_device_change=change_device)
             if config.get("tray", True) else NullTray())
