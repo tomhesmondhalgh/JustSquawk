@@ -46,6 +46,7 @@ class AppState:
         self.shutdown = threading.Event()
         self.paused = threading.Event()
         self.status = "Starting"
+        self.recorder = None  # set once the dictation loop has built one
         self._on_shutdown = []
 
     def on_shutdown(self, callback):
@@ -164,6 +165,19 @@ class Recorder:
                 device=self.device, callback=self._callback,
             )
         return self.stream
+
+    def set_device(self, device):
+        """Switch microphone. Any open stream is closed so the next recording
+        opens the new device."""
+        self.device = device
+        if self.stream is not None:
+            try:
+                self.stream.stop()
+                self.stream.close()
+            except Exception:
+                pass
+            self.stream = None
+        self.prime()
 
     def prime(self):
         """In warm mode the very first start still pays the full buffering cost,
@@ -285,33 +299,56 @@ def resolve_profiles(config):
     return bound
 
 
-def deliver(text, config):
+def deliver(text, config, target=None):
     """Clipboard-and-paste, because synthesising each character is slow and
-    breaks in apps that autocomplete or reformat as you type."""
+    breaks in apps that autocomplete or reformat as you type.
+
+    target is the window that had focus when recording started. Transcription
+    takes a second or more, which is long enough to alt-tab away, and pasting
+    into whatever happens to be in front by then is worse than not pasting.
+
+    Returns "pasted", "clipboard" (text is on the clipboard but not pasted), or
+    "failed".
+    """
     if not config.get("paste", True):
         print("  (paste disabled) " + text)
-        return True
+        return "clipboard"
 
-    previous = win_input.get_clipboard_text()
+    # Every format, not just text: dictating used to destroy a copied image.
+    previous = win_input.snapshot_clipboard()
     if not win_input.set_clipboard_text(text):
         print("  ! could not write to clipboard - another app is holding it")
-        return False
-    time.sleep(0.03)  # give the clipboard a moment to settle before pasting
-    if not win_input.send_paste():
-        print("  ! SendInput failed - is a window running as administrator focused?")
-        return False
+        return "failed"
 
-    if previous is not None:
+    def restore_later():
+        if not previous:
+            return
         delay = config.get("restore_clipboard_after", 0.4)
 
         def restore():
             # The target app reads the clipboard asynchronously on WM_PASTE, so
             # restoring too eagerly would paste the old contents instead.
             time.sleep(delay)
-            win_input.set_clipboard_text(previous)
+            win_input.restore_clipboard(previous)
 
         threading.Thread(target=restore, daemon=True).start()
-    return True
+
+    if config.get("guard_focus", True) and target:
+        current = win_input.foreground_window()
+        if current and current != target:
+            was = win_input.window_title(target) or "the original window"
+            now = win_input.window_title(current) or "another window"
+            print(f"  focus moved from {was!r} to {now!r} - not pasting.")
+            print("  the text is on your clipboard; press Ctrl+V where you want it.")
+            return "clipboard"  # deliberately leave it on the clipboard
+
+    time.sleep(0.03)  # give the clipboard a moment to settle before pasting
+    if not win_input.send_paste():
+        print("  ! SendInput failed - is a window running as administrator focused?")
+        return "failed"
+
+    restore_later()
+    return "pasted"
 
 
 def write_log(mode, record):
@@ -347,14 +384,25 @@ def dictation_loop(config, args, overlay, state, tray):
         detail = "with transcripts" if log_mode == "full" else "metrics only, no text"
         print(f"Logging to {LOG_PATH.name} ({detail}) - set \"log\": \"off\" to stop.")
 
+    # Voice activity, tracked from the level the meter already computes, so
+    # latched recordings can stop themselves rather than run to max_seconds.
+    voice = {"last": 0.0, "heard": False}
+    silence_seconds = config.get("silence_stop_seconds", 3.0)
+    speaking_rms = config.get("silence_threshold_rms", 0.012)
+
     def set_level(value):
         overlay.level = value
+        if value >= speaking_rms:
+            voice["last"] = time.monotonic()
+            voice["heard"] = True
 
     recorder = Recorder(
         device, config.get("max_seconds", 120), level_sink=set_level,
         mode=config.get("mic_mode", "on_demand"),
         tail_ms=config.get("tail_ms", 120),
     )
+    # Let the tray switch microphone without a restart.
+    state.recorder = recorder
     recorder.prime()
     if recorder.mode == "warm":
         print("Mic held open (mic_mode: warm) - the in-use indicator stays lit.")
@@ -388,6 +436,9 @@ def dictation_loop(config, args, overlay, state, tray):
             continue
         binding, backend, vks = triggered, triggered.backend, triggered.vks
 
+        # Remember where the text is meant to go before anything can steal focus.
+        target = win_input.foreground_window()
+        voice["last"], voice["heard"] = time.monotonic(), False
         recorder.start()
         latched = binding.mode == "toggle"
         # "Tap to stop" rather than "Listening" in latched mode: it names the way
@@ -410,6 +461,12 @@ def dictation_loop(config, args, overlay, state, tray):
                 if binding.pressed():
                     break
                 if state.shutdown.is_set():
+                    break
+                # Stop by itself once you've clearly finished, so a latched
+                # recording left running doesn't sit there for two minutes.
+                if (silence_seconds and voice["heard"]
+                        and time.monotonic() - voice["last"] > silence_seconds):
+                    print(f" ({silence_seconds:.0f}s silence)", end="")
                     break
                 time.sleep(POLL_SECONDS)
             else:
@@ -494,8 +551,11 @@ def dictation_loop(config, args, overlay, state, tray):
         print(f"  {text.strip()}")
         # Our synthetic Ctrl+V must not collide with a still-held trigger key.
         win_input.wait_for_key_release(vks)
-        if deliver(text, config):
+        outcome = deliver(text, config, target)
+        if outcome == "pasted":
             overlay.show("done", label=f"Pasted · {backend.label}", hide_after=1.0)
+        elif outcome == "clipboard":
+            overlay.show("done", label="On clipboard · Ctrl+V", hide_after=3.0)
         else:
             overlay.show("error", label="Paste failed", hide_after=2.5)
         state.status = "Ready"
@@ -555,7 +615,15 @@ def main():
         f"{p.get('hotkey', '?').replace('_', ' ').title()}: {p.get('label', p.get('backend'))}"
         for p in config.get("profiles", [])
     )
-    tray = Tray(state, config, summary) if config.get("tray", True) else NullTray()
+    def change_device(index):
+        if state.recorder is not None:
+            try:
+                state.recorder.set_device(index)
+            except Exception as exc:
+                print(f"  ! could not switch microphone: {type(exc).__name__}: {exc}")
+
+    tray = (Tray(state, config, summary, on_device_change=change_device)
+            if config.get("tray", True) else NullTray())
 
     state.on_shutdown(overlay.stop)
     state.on_shutdown(tray.stop)

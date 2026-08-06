@@ -74,6 +74,46 @@ else:
         win_input.set_clipboard_text(original)
         check("original clipboard restored", win_input.get_clipboard_text() == original)
 
+print("\n--- clipboard: non-text content survives a dictation ---")
+# The bug this covers: saving only text meant an image or file on the clipboard
+# was destroyed the first time you dictated.
+CF_HDROP_LIKE = 49500  # a private format, safe to register and use as a stand-in
+fmt = win_input.user32.RegisterClipboardFormatW("JustSquawkSelfTest")
+if not fmt:
+    print("  SKIP  could not register a test clipboard format")
+else:
+    original = win_input.snapshot_clipboard()
+    payload = b"\x00\x01\x02binary-not-text\xff\xfe"
+    if not win_input._open_clipboard():
+        print("  SKIP  clipboard busy")
+    else:
+        try:
+            win_input.user32.EmptyClipboard()
+            handle = win_input.kernel32.GlobalAlloc(win_input.GMEM_MOVEABLE, len(payload))
+            ptr = win_input.kernel32.GlobalLock(handle)
+            ctypes.memmove(ptr, payload, len(payload))
+            win_input.kernel32.GlobalUnlock(handle)
+            win_input.user32.SetClipboardData(fmt, handle)
+        finally:
+            win_input.user32.CloseClipboard()
+
+        snap = win_input.snapshot_clipboard()
+        check("snapshot captures a non-text format",
+              any(f == fmt for f, _ in (snap or [])), f"{len(snap or [])} formats")
+
+        win_input.set_clipboard_text("dictated text replaces it")
+        check("text write clears the other format",
+              not any(f == fmt for f, _ in (win_input.snapshot_clipboard() or [])))
+
+        win_input.restore_clipboard(snap)
+        after = win_input.snapshot_clipboard() or []
+        restored = next((d for f, d in after if f == fmt), None)
+        check("restore brings the non-text format back", restored == payload,
+              repr(restored))
+
+    if original:
+        win_input.restore_clipboard(original)
+
 print("\n--- profiles ---")
 profiles = config.get("profiles", [])
 check("profiles declared", bool(profiles), f"{len(profiles)} found")

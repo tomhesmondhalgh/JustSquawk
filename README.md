@@ -25,8 +25,14 @@ Each profile takes a `mode`:
 
 - **`hold`** (default) records while the key is down. No risk of leaving the mic live.
 - **`toggle`** records from one tap until the next. The lozenge says **Tap to stop** and
-  the mic indicator stays lit, so it's visible — but you have to remember to stop it.
-  `max_seconds` (default 120) ends it regardless.
+  the mic indicator stays lit, so it's visible.
+
+A latched recording also **stops itself after 3 seconds of silence**, once you've
+actually said something — so forgetting to tap again costs you three seconds rather than
+the full two minutes. It reuses the level the meter already computes, so it's free.
+`silence_stop_seconds: 0` disables it; `silence_threshold_rms` sets what counts as
+speech. The "once you've said something" condition matters: without it, a moment's pause
+before you begin would end the recording immediately.
 
 A hotkey can be a combination — `"hotkey": "left_ctrl+left_win"` — which is what a toggle
 wants, since a single tap is far easier to trigger by accident than a hold.
@@ -69,9 +75,24 @@ Set `"log": "metrics"` for timings without text, or `"off"` for nothing.
 ## Tray icon and launching at login
 
 A microphone appears in the notification area, colour-matched to the overlay: grey
-idle, red recording, amber transcribing, dark grey paused. Right-click for the current
-status, which key maps to which backend, **Pause dictation**, **Open config.json**,
-**Open log** and **Quit**.
+idle, red recording, amber transcribing, dark grey paused. Right-click for:
+
+| Menu item | |
+|---|---|
+| Status and key bindings | What it's doing, and which key runs which backend |
+| **Pause dictation** | Stop listening without quitting |
+| **Recent** | Last five transcripts — click one to copy it back to the clipboard |
+| **Microphone** | Switch input device without editing config or restarting |
+| **Open config.json** / **Open log** | |
+| **Quit** | |
+
+**Recent** is the recovery route when a paste goes somewhere unexpected — the text is
+still there, one click from the clipboard. It's read from `dictation_log.jsonl` each
+time the menu opens, so `"log": "off"` leaves it empty.
+
+**Microphone** writes your choice to `config.json` and switches the live recorder, so it
+survives a restart. Duplicate entries are collapsed: the same physical mic appears under
+MME, DirectSound and WASAPI, which would otherwise be three identical lines.
 
 ```powershell
 .\.venv\Scripts\python.exe install_startup.py            # launch at login
@@ -210,7 +231,8 @@ loads natively. If any of that fails the lozenge simply appears without it.
 | Transcripts leaving the machine | No network calls at runtime. Verifiable: add an outbound firewall block rule for `.venv\Scripts\python.exe` and confirm it still works. |
 | Installing third-party software | No installer, service, driver or admin rights. A venv plus scripts you can read. The hotkey, clipboard and paste use `ctypes` against the Windows API directly, so there are no third-party packages in the path that touches your keystrokes. |
 | Mic left listening | The stream is opened on key-down and closed on key-up. Windows' mic-in-use indicator is therefore honest about when we're recording. Audio is never written to disk unless you pass `--save-audio`. |
-| Clipboard clobbered | Previous clipboard *text* is restored ~0.4s after pasting. See limitations below. |
+| Clipboard clobbered | Every clipboard format is snapshotted and restored ~0.4s after pasting, not just text. |
+| Text landing in the wrong window | The focused window is recorded when you start speaking. If focus has moved by the time the text is ready, it goes to the clipboard instead of being pasted. |
 
 ## Measured performance on this laptop
 
@@ -467,8 +489,11 @@ captures 1.8–1.9s in `on_demand` and a full 2.0s in `warm`, against 1.6s befor
 
 ## Limitations, honestly
 
-- **Clipboard restore is text-only.** If your clipboard held an image or files when you
-  dictate, that content is lost. Fixable by enumerating all clipboard formats; not done yet.
+- **Clipboard restore skips GDI-object formats.** Bitmaps, palettes and metafiles are
+  GDI handles rather than memory blocks, so they aren't snapshotted. Images copied by
+  normal applications also carry `CF_DIB`, which *is* restored, so a picture survives in
+  practice. The snapshot is capped at 16 MB — a very large spreadsheet selection may not
+  be fully preserved.
 - **Won't work over an elevated window.** `GetAsyncKeyState` and `SendInput` can't reach
   a process running as administrator. Nothing to be done short of running as admin too.
 - **Right Ctrl isn't suppressed.** We poll rather than hook, so the app with focus also

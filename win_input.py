@@ -147,6 +147,88 @@ def get_clipboard_text():
         user32.CloseClipboard()
 
 
+# Formats whose handle is not a memory block - bitmaps, palettes and metafiles
+# are GDI objects and would need duplicating through GDI calls. Images are
+# almost always accompanied by CF_DIB, which is a memory block, so skipping
+# these still restores a picture in practice.
+_GDI_FORMATS = {2, 3, 9, 14, 0x80}  # CF_BITMAP, CF_METAFILEPICT, CF_PALETTE,
+                                    # CF_ENHMETAFILE, CF_OWNERDISPLAY
+
+user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
+user32.EnumClipboardFormats.restype = wintypes.UINT
+kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalSize.restype = ctypes.c_size_t
+
+
+def snapshot_clipboard(max_bytes=16 * 1024 * 1024):
+    """Copy every restorable clipboard format, not just the text.
+
+    Saving only text meant that dictating while an image or a file was on the
+    clipboard destroyed it: we would overwrite the clipboard and then have
+    nothing to put back.
+
+    Capped in total size because reading a format can force a delayed-render
+    owner to produce it, and a large spreadsheet selection can be enormous.
+    """
+    if not _open_clipboard():
+        return None
+    try:
+        saved, total = [], 0
+        fmt = 0
+        while True:
+            fmt = user32.EnumClipboardFormats(fmt)
+            if not fmt:
+                break
+            if fmt in _GDI_FORMATS:
+                continue
+            try:
+                handle = user32.GetClipboardData(fmt)
+                if not handle:
+                    continue
+                size = kernel32.GlobalSize(handle)
+                if not size or total + size > max_bytes:
+                    continue
+                pointer = kernel32.GlobalLock(handle)
+                if not pointer:
+                    continue
+                try:
+                    saved.append((fmt, ctypes.string_at(pointer, size)))
+                    total += size
+                finally:
+                    kernel32.GlobalUnlock(handle)
+            except OSError:
+                continue  # one awkward format shouldn't lose the rest
+        return saved
+    finally:
+        user32.CloseClipboard()
+
+
+def restore_clipboard(saved):
+    """Put a snapshot back. Returns True if anything was restored."""
+    if not saved:
+        return False
+    if not _open_clipboard():
+        return False
+    try:
+        user32.EmptyClipboard()
+        restored = 0
+        for fmt, data in saved:
+            handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+            if not handle:
+                continue
+            pointer = kernel32.GlobalLock(handle)
+            if not pointer:
+                continue
+            ctypes.memmove(pointer, data, len(data))
+            kernel32.GlobalUnlock(handle)
+            # On success the system owns the block - do not free it.
+            if user32.SetClipboardData(fmt, handle):
+                restored += 1
+        return restored > 0
+    finally:
+        user32.CloseClipboard()
+
+
 def set_clipboard_text(text):
     if not _open_clipboard():
         return False
@@ -230,6 +312,19 @@ def send_paste():
     array = (INPUT * len(events))(*events)
     sent = user32.SendInput(len(events), array, ctypes.sizeof(INPUT))
     return sent == len(events)
+
+
+def foreground_window():
+    """Handle of the window that will receive our paste, or 0."""
+    return user32.GetForegroundWindow()
+
+
+def window_title(hwnd):
+    if not hwnd:
+        return ""
+    buffer = ctypes.create_unicode_buffer(256)
+    user32.GetWindowTextW(hwnd, buffer, 256)
+    return buffer.value
 
 
 def wait_for_key_release(vks, timeout=5.0):
