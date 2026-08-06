@@ -84,6 +84,7 @@ idle, red recording, amber transcribing, dark grey paused. Right-click for:
 | **Recent** | Last five transcripts — click one to copy it back to the clipboard |
 | **Microphone** | Switch input device without editing config or restarting |
 | **Open config.json** / **Open log** | |
+| **Up to date** / **Update available — N commits** | Click to check, or to pull and restart |
 | **Quit** | |
 
 **Recent** is the recovery route when a paste goes somewhere unexpected — the text is
@@ -93,6 +94,31 @@ time the menu opens, so `"log": "off"` leaves it empty.
 **Microphone** writes your choice to `config.json` and switches the live recorder, so it
 survives a restart. Duplicate entries are collapsed: the same physical mic appears under
 MME, DirectSound and WASAPI, which would otherwise be three identical lines.
+
+## Updating from the tray
+
+Running this on two machines means changes made on one need to reach the other. The tray
+checks GitHub on startup and hourly, and its last menu line shows the result: **Up to
+date**, or **Update available — 3 commits**. Clicking it checks when up to date, and when
+behind it pulls, reinstalls dependencies if `requirements.txt` changed, and restarts.
+
+It is deliberately cautious:
+
+- **Fast-forward only.** If the histories have diverged it stops rather than making a
+  merge commit you didn't ask for.
+- **Refuses over uncommitted work.** Local modifications mean it declines and tells you
+  how many, rather than risking your changes.
+- **Never automatic.** The background check only reads. Nothing is applied without a click,
+  because pulling and restarting runs code you haven't read on that machine.
+- **Your settings are untouched** — `config.json` is gitignored, so an update never
+  overwrites your vocabulary, hotkeys or microphone choice.
+
+Set `"update_check": false` to disable, or `"update_check_minutes"` to change the interval.
+Needs `git` on PATH and a remote configured; without either, the menu says so and does
+nothing.
+
+The restart relaunches via `sys.executable`, which is the venv's `pythonw` even though a
+stub launcher spawned the real interpreter — so the virtual environment survives.
 
 ```powershell
 .\.venv\Scripts\python.exe install_startup.py            # launch at login
@@ -533,6 +559,8 @@ win_input.py        keyboard polling, clipboard, synthetic Ctrl+V (ctypes only)
 overlay.py          the status lozenge (tkinter; run directly for a demo)
 tray.py             notification-area icon and menu
 cleanup.py          filler stripping, replacements, capitalisation
+sounds.py           generated start and stop tones
+updates.py          check GitHub for newer commits, pull and restart
 install_startup.py  add or remove the login shortcut
 selftest.py         plumbing checks that need no mic
 keycheck.py         diagnose a hotkey that isn't triggering

@@ -69,14 +69,47 @@ def _icon_image(state):
 class Tray:
     """Wraps pystray. run() blocks, so call it on its own thread."""
 
-    def __init__(self, state, config, profiles_summary="", on_device_change=None):
+    def __init__(self, state, config, profiles_summary="", on_device_change=None,
+                 updater=None):
         self.state = state
         self.config = config
         self.profiles_summary = profiles_summary
         self.on_device_change = on_device_change
+        self.updater = updater
         self.icon = None
         self._current = None
         self._lock = threading.Lock()
+
+    # ------------------------------------------------------------- updates
+
+    def _update_text(self, _=None):
+        if self.updater is None:
+            return "Updates unavailable"
+        return self.updater.describe()
+
+    def _update_clicked(self, *_):
+        """One item, two jobs: check when up to date, apply when behind.
+
+        Runs on a thread - a network fetch on the menu's thread would freeze
+        the tray while it waited.
+        """
+        if self.updater is None:
+            return
+
+        def work():
+            if self.updater.behind > 0:
+                ok, message = self.updater.apply()
+                print(f"  update: {message}")
+            else:
+                self.updater.check()
+                print(f"  update: {self.updater.describe()}")
+            try:
+                if self.icon is not None:
+                    self.icon.update_menu()
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------------- recent
 
@@ -229,6 +262,9 @@ class Tray:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Open config.json", self._open_config),
             pystray.MenuItem("Open log", self._open_log),
+            pystray.Menu.SEPARATOR,
+            # Label doubles as the status: "Up to date", or how far behind.
+            pystray.MenuItem(self._update_text, self._update_clicked),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", self._quit),
         )

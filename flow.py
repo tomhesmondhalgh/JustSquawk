@@ -28,6 +28,7 @@ import sounddevice as sd
 import backends as backends_module
 import cleanup
 import sounds
+import updates
 import win_input
 from overlay import NullOverlay, Overlay
 from tray import NullTray, Tray
@@ -624,6 +625,22 @@ def main():
         f"{p.get('hotkey', '?').replace('_', ' ').title()}: {p.get('label', p.get('backend'))}"
         for p in config.get("profiles", [])
     )
+    def restart():
+        """Relaunch after an update. The replacement spends ~10s loading models,
+        by which time this process has released the tray icon and microphone."""
+        print("Restarting after update...")
+        try:
+            updates.restart_process()
+        except Exception as exc:
+            print(f"  ! could not relaunch: {type(exc).__name__}: {exc}")
+            print("    start it again from the Start menu shortcut")
+        state.request_shutdown()
+
+    updater = updates.Updater(
+        on_restart=restart,
+        interval_minutes=config.get("update_check_minutes", 60),
+    )
+
     def change_device(index):
         """Returns True only if the new device is usable, so the tray doesn't
         save a setting that would break recording."""
@@ -637,8 +654,12 @@ def main():
             print("    keeping the previous one")
             return False
 
-    tray = (Tray(state, config, summary, on_device_change=change_device)
+    tray = (Tray(state, config, summary, on_device_change=change_device,
+                 updater=updater)
             if config.get("tray", True) else NullTray())
+    if config.get("update_check", True):
+        updater.start_background(config.get("update_check_on_start", True))
+    state.on_shutdown(updater.stop)
 
     state.on_shutdown(overlay.stop)
     state.on_shutdown(tray.stop)

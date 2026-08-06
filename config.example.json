@@ -57,8 +57,13 @@
   "overlay_follow_focus": true,
   "overlay_emoji": "🦜",
 
-  "_comment_tray": "Microphone icon in the notification area. Right-click for pause, config, log and quit. Keep this enabled if you launch at login, or you will have a running process with no way to reach it.",
+  "_comment_tray": "Microphone icon in the notification area. Right-click for pause, recent transcripts, microphone, config, log, updates and quit. Keep this enabled if you launch at login, or you will have a running process with no way to reach it.",
   "tray": true,
+
+  "_comment_updates": "Checks whether GitHub has newer commits and shows it in the tray menu; clicking pulls them and restarts. Only ever fast-forwards, and refuses if you have uncommitted local changes. Nothing is ever applied without you clicking. Needs git and a remote - useful when running this on more than one machine.",
+  "update_check": true,
+  "update_check_on_start": true,
+  "update_check_minutes": 60,
 
   "_comment_fillers": "Removed from output. Keep to genuine noise words - anything that could be meaningful in context will be stripped wherever it appears.",
   "fillers": ["um", "uh", "erm", "umm", "uhh", "mmm"],
