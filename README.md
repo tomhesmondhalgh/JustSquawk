@@ -83,6 +83,7 @@ idle, red recording, amber transcribing, dark grey paused. Right-click for:
 | **Pause dictation** | Stop listening without quitting |
 | **Recent** | Last five transcripts — click one to copy it back to the clipboard |
 | **Microphone** | Switch input device without editing config or restarting |
+| **Icon** | Microphone or parrot in the notification area |
 | **Open config.json** / **Open log** | |
 | **Up to date** / **Update available — N commits** | Click to check, or to pull and restart |
 | **Quit** | |
@@ -90,6 +91,12 @@ idle, red recording, amber transcribing, dark grey paused. Right-click for:
 **Recent** is the recovery route when a paste goes somewhere unexpected — the text is
 still there, one click from the clipboard. It's read from `dictation_log.jsonl` each
 time the menu opens, so `"log": "off"` leaves it empty.
+
+**Icon** switches the notification-area glyph between a drawn microphone, tinted by
+state, and the parrot. A colour emoji can't be tinted, so in parrot mode the state shows
+as a small dot in the corner instead. The dot is deliberately small and allowed to
+overlap the bird: a tray icon is drawn at roughly 16 px, so space given to the dot comes
+straight out of the only part that has to be recognisable.
 
 **Microphone** writes your choice to `config.json` and switches the live recorder, so it
 survives a restart. Duplicate entries are collapsed: the same physical mic appears under

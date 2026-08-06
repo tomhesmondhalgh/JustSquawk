@@ -72,11 +72,14 @@ def _microphone_image(state):
 
 
 def _parrot_image(state):
-    """The parrot, with a state dot in the corner.
+    """The parrot, with a small state dot in the corner.
 
-    A colour emoji cannot be tinted, so the state has to be shown alongside it
-    rather than through it. Returns None if the emoji font is unavailable, so
-    the caller can fall back to the microphone.
+    A colour emoji cannot be tinted, so the state is shown beside it rather than
+    through it. The glyph fills the whole canvas and the dot overlaps its corner:
+    a tray icon is drawn at about 16 px, so any space given to the dot is taken
+    directly out of the only thing that has to be recognisable.
+
+    Returns None if the emoji font is unavailable, so the caller can fall back.
     """
     try:
         from PIL import Image, ImageDraw, ImageFont
@@ -84,22 +87,25 @@ def _parrot_image(state):
         size = 64
         image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
 
-        glyph = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        font = ImageFont.truetype("seguiemj.ttf", 44)
-        ImageDraw.Draw(glyph).text((2, 2), PARROT, font=font, embedded_color=True)
+        # Rendered oversized then cropped to its own ink, so the glyph fills the
+        # canvas rather than sitting inside the font's generous line box.
+        glyph = Image.new("RGBA", (size * 2, size * 2), (0, 0, 0, 0))
+        font = ImageFont.truetype("seguiemj.ttf", 96)
+        ImageDraw.Draw(glyph).text((4, 4), PARROT, font=font, embedded_color=True)
         box = glyph.getbbox()
         if not box:
             return None
         glyph = glyph.crop(box)
-        glyph.thumbnail((46, 46), Image.LANCZOS)
-        # Nudged up and left to leave the corner clear for the dot.
-        image.paste(glyph, ((size - glyph.width) // 2 - 5,
-                            (size - glyph.height) // 2 - 5), glyph)
+        glyph.thumbnail((size, size), Image.LANCZOS)
+        image.paste(glyph, ((size - glyph.width) // 2,
+                            (size - glyph.height) // 2), glyph)
 
+        # Small, and allowed to sit over the parrot: legibility of the bird
+        # matters more than the dot having room to itself.
         colour = COLOURS.get(state, COLOURS["idle"]) + (255,)
         draw = ImageDraw.Draw(image)
-        draw.ellipse([size - 26, size - 26, size - 2, size - 2],
-                     fill=colour, outline=(28, 28, 30, 255), width=3)
+        draw.ellipse([size - 22, size - 22, size - 1, size - 1],
+                     fill=colour, outline=(20, 20, 22, 255), width=3)
         return image
     except Exception:
         return None
@@ -133,20 +139,33 @@ class Tray:
 
     # ------------------------------------------------------------- appearance
 
-    def _using_parrot(self, _=None):
-        return self.icon_style == "parrot"
-
-    def _toggle_icon_style(self, *_):
+    def _set_icon_style(self, style):
         """Swap the tray glyph and remember it. Takes effect immediately - no
         restart, since the icon is redrawn on every state change anyway."""
-        self.icon_style = "microphone" if self.icon_style == "parrot" else "parrot"
-        self.config["tray_icon"] = self.icon_style
-        save_setting("tray_icon", self.icon_style)
-        with self._lock:
-            state = self._current or "idle"
-            self._current = None  # force a redraw rather than a no-op
-        self.set_state(state)
-        print(f"  tray icon: {self.icon_style}")
+        def action(*_):
+            self.icon_style = style
+            self.config["tray_icon"] = style
+            save_setting("tray_icon", style)
+            with self._lock:
+                state = self._current or "idle"
+                self._current = None  # force a redraw rather than a no-op
+            self.set_state(state)
+            print(f"  tray icon: {style}")
+        return action
+
+    def _icon_items(self):
+        """Radio buttons rather than a checkbox: with two named choices you can
+        see which one you are on without deducing it from a tick."""
+        import pystray
+
+        labels = {"microphone": "Microphone", "parrot": "Parrot"}
+        return tuple(
+            pystray.MenuItem(
+                labels[style], self._set_icon_style(style),
+                checked=(lambda s: (lambda _: self.icon_style == s))(style),
+                radio=True)
+            for style in ICON_STYLES
+        )
 
     # ------------------------------------------------------------- updates
 
@@ -357,8 +376,7 @@ class Tray:
             # is how it takes dynamic contents, rebuilt each time it opens.
             pystray.MenuItem("Recent", pystray.Menu(self._recent_items)),
             pystray.MenuItem("Microphone", pystray.Menu(self._device_items)),
-            pystray.MenuItem("Parrot tray icon", self._toggle_icon_style,
-                             checked=self._using_parrot),
+            pystray.MenuItem("Icon", pystray.Menu(self._icon_items)),
             pystray.Menu.SEPARATOR,
             # Hidden unless the config has fallen behind what ships.
             pystray.MenuItem(self._config_sync_text, self._config_sync_clicked,
