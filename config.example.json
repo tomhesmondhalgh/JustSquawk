@@ -60,6 +60,9 @@
   "_comment_tray": "Microphone icon in the notification area. Right-click for pause, recent transcripts, microphone, config, log, updates and quit. Keep this enabled if you launch at login, or you will have a running process with no way to reach it.",
   "tray": true,
 
+  "_comment_tray_icon": "Which glyph sits in the notification area: \"microphone\" (tinted by state) or \"parrot\" (the emoji, with a state dot in the corner, since a colour emoji cannot be tinted). Switchable from the tray menu.",
+  "tray_icon": "microphone",
+
   "_comment_updates": "Checks whether GitHub has newer commits and shows it in the tray menu; clicking pulls them and restarts. Only ever fast-forwards, and refuses if you have uncommitted local changes. Nothing is ever applied without you clicking. Needs git and a remote - useful when running this on more than one machine.",
   "update_check": true,
   "update_check_on_start": true,

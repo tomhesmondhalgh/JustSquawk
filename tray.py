@@ -48,7 +48,11 @@ def save_setting(key, value, path=None):
         return False
 
 
-def _icon_image(state):
+PARROT = "\U0001F99C"
+ICON_STYLES = ("microphone", "parrot")
+
+
+def _microphone_image(state):
     """A microphone glyph, tinted by state. Drawn rather than shipped as a file
     so there is no binary asset to keep in step with the code."""
     from PIL import Image, ImageDraw
@@ -67,6 +71,48 @@ def _icon_image(state):
     return image
 
 
+def _parrot_image(state):
+    """The parrot, with a state dot in the corner.
+
+    A colour emoji cannot be tinted, so the state has to be shown alongside it
+    rather than through it. Returns None if the emoji font is unavailable, so
+    the caller can fall back to the microphone.
+    """
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+
+        size = 64
+        image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+
+        glyph = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        font = ImageFont.truetype("seguiemj.ttf", 44)
+        ImageDraw.Draw(glyph).text((2, 2), PARROT, font=font, embedded_color=True)
+        box = glyph.getbbox()
+        if not box:
+            return None
+        glyph = glyph.crop(box)
+        glyph.thumbnail((46, 46), Image.LANCZOS)
+        # Nudged up and left to leave the corner clear for the dot.
+        image.paste(glyph, ((size - glyph.width) // 2 - 5,
+                            (size - glyph.height) // 2 - 5), glyph)
+
+        colour = COLOURS.get(state, COLOURS["idle"]) + (255,)
+        draw = ImageDraw.Draw(image)
+        draw.ellipse([size - 26, size - 26, size - 2, size - 2],
+                     fill=colour, outline=(28, 28, 30, 255), width=3)
+        return image
+    except Exception:
+        return None
+
+
+def _icon_image(state, style="microphone"):
+    if style == "parrot":
+        parrot = _parrot_image(state)
+        if parrot is not None:
+            return parrot
+    return _microphone_image(state)
+
+
 class Tray:
     """Wraps pystray. run() blocks, so call it on its own thread."""
 
@@ -78,9 +124,29 @@ class Tray:
         self.on_device_change = on_device_change
         self.updater = updater
         self.on_restart = on_restart
+        self.icon_style = (config.get("tray_icon", "microphone")
+                           if config.get("tray_icon") in ICON_STYLES
+                           else "microphone")
         self.icon = None
         self._current = None
         self._lock = threading.Lock()
+
+    # ------------------------------------------------------------- appearance
+
+    def _using_parrot(self, _=None):
+        return self.icon_style == "parrot"
+
+    def _toggle_icon_style(self, *_):
+        """Swap the tray glyph and remember it. Takes effect immediately - no
+        restart, since the icon is redrawn on every state change anyway."""
+        self.icon_style = "microphone" if self.icon_style == "parrot" else "parrot"
+        self.config["tray_icon"] = self.icon_style
+        save_setting("tray_icon", self.icon_style)
+        with self._lock:
+            state = self._current or "idle"
+            self._current = None  # force a redraw rather than a no-op
+        self.set_state(state)
+        print(f"  tray icon: {self.icon_style}")
 
     # ------------------------------------------------------------- updates
 
@@ -291,6 +357,8 @@ class Tray:
             # is how it takes dynamic contents, rebuilt each time it opens.
             pystray.MenuItem("Recent", pystray.Menu(self._recent_items)),
             pystray.MenuItem("Microphone", pystray.Menu(self._device_items)),
+            pystray.MenuItem("Parrot tray icon", self._toggle_icon_style,
+                             checked=self._using_parrot),
             pystray.Menu.SEPARATOR,
             # Hidden unless the config has fallen behind what ships.
             pystray.MenuItem(self._config_sync_text, self._config_sync_clicked,
@@ -377,7 +445,7 @@ class Tray:
 
         self.icon = pystray.Icon(
             "justsquawk",
-            icon=_icon_image("idle"),
+            icon=_icon_image("idle", self.icon_style),
             title="JustSquawk - hold your hotkey to dictate",
             menu=self._build_menu(),
         )
@@ -399,7 +467,7 @@ class Tray:
                 return
             self._current = state
             try:
-                self.icon.icon = _icon_image(state)
+                self.icon.icon = _icon_image(state, self.icon_style)
                 self.icon.update_menu()
             except Exception:
                 pass  # a cosmetic failure must never take the app down
