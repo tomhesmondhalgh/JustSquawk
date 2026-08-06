@@ -42,10 +42,12 @@
   "sound": "soft",
   "sound_volume": 0.25,
 
-  "_comment_overlay": "The on-screen lozenge. offset_y is pixels up from the bottom of the primary screen - raise it for a tall taskbar or large display scaling.",
+  "_comment_overlay": "The on-screen lozenge. offset_y is pixels up from the bottom of the screen's work area - raise it for a tall taskbar or large display scaling. follow_focus puts it on whichever monitor holds the focused window, worked out each time it appears. overlay_emoji can be any emoji, or \"\" for none.",
   "overlay": true,
   "overlay_offset_y": 130,
   "overlay_width": 260,
+  "overlay_follow_focus": true,
+  "overlay_emoji": "🦜",
 
   "_comment_tray": "Microphone icon in the notification area. Right-click for pause, config, log and quit. Keep this enabled if you launch at login, or you will have a running process with no way to reach it.",
   "tray": true,

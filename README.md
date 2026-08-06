@@ -176,8 +176,32 @@ Tune with `overlay_offset_y` (pixels up from the bottom — raise it for a tall 
 or large display scaling) and `overlay_width`. Set `"overlay": false` to disable.
 See it on its own with `.\.venv\Scripts\python.exe overlay.py`, which cycles every state.
 
-Note it appears on the **primary** monitor. With your DisplayLink docks that may not be
-the screen you're typing on; moving it to the active window's monitor isn't done yet.
+### It follows your focus
+
+The lozenge appears on whichever monitor holds the focused window, not always the
+primary one. It uses `MonitorFromWindow` on the foreground window and centres itself in
+that monitor's *work area*, so it sits above the taskbar wherever that screen keeps it.
+
+The position is worked out each time it appears rather than every frame, so it can't
+drift across screens mid-utterance. Set `"overlay_follow_focus": false` to pin it to
+the primary monitor.
+
+The overlay is `WS_EX_NOACTIVATE`, so it never becomes the foreground window and can
+never mistake itself for the window you're dictating into.
+
+One known gap: on a mixed-DPI setup — a 4K laptop panel beside a 1080p monitor, say —
+the lozenge may be offset, because the process isn't per-monitor DPI aware. Making it so
+would change how Tk scales the text, so it's not a one-line fix.
+
+### The parrot
+
+A 🦜 sits at the left of the lozenge, because the tool is called JustSquawk. Set
+`"overlay_emoji"` to any other emoji, or `""` to remove it.
+
+It's rendered with Pillow rather than handed to Tk as text: Tk draws through the
+platform's monochrome text path, so an emoji arrives as a flat outline. Pillow reads the
+colour layers out of Segoe UI Emoji, and the result is encoded as PNG, which Tk 8.6
+loads natively. If any of that fails the lozenge simply appears without it.
 
 ## Why this shape
 

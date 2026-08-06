@@ -17,7 +17,10 @@ few milliseconds and would swamp the queue; a float assignment is atomic under
 the GIL, and a torn read would only mean one slightly wrong frame of animation.
 """
 
+import base64
 import ctypes
+import ctypes.wintypes as wintypes
+import io
 import math
 import queue
 import time
@@ -58,12 +61,75 @@ BAR_WIDTH = 2
 BAR_GAP = 4
 BAR_MAX_HEIGHT = 12
 LABEL_GAP = 10
+EMOJI_PX = 18
 
 # Speech RMS sits around 0.02-0.1, so a linear meter spends its life in the
 # bottom two bars and tells you nothing. Decibels are how audio meters are
 # actually scaled. -48 dB is a quiet room, -12 dB is talking firmly into the mic.
 LEVEL_FLOOR_DB = -48.0
 LEVEL_CEIL_DB = -12.0
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG),
+                ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", _RECT),
+                ("rcWork", _RECT), ("dwFlags", wintypes.DWORD)]
+
+
+MONITOR_DEFAULTTONEAREST = 2
+
+
+def active_work_area():
+    """Work area of the monitor holding the focused window, or None.
+
+    The work area rather than the full bounds, so the lozenge sits above the
+    taskbar wherever that monitor happens to keep it. Safe to call from here:
+    the overlay is WS_EX_NOACTIVATE, so it never becomes the foreground window
+    and can never report itself.
+    """
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.MonitorFromWindow.restype = wintypes.HMONITOR
+        user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        monitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return None
+        work = info.rcWork
+        return work.left, work.top, work.right, work.bottom
+    except Exception:
+        return None
+
+
+def emoji_photo(character, pixels):
+    """A colour emoji as a Tk image, or None if it can't be rendered.
+
+    Drawn with Pillow rather than handed to Tk directly: Tk renders text through
+    the platform's monochrome path, so an emoji arrives as a flat outline. Pillow
+    reads the colour layers out of Segoe UI Emoji. Encoded as PNG because Tk 8.6
+    reads PNG natively, which avoids depending on PIL.ImageTk.
+    """
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+
+        font = ImageFont.truetype("seguiemj.ttf", pixels)
+        image = Image.new("RGBA", (pixels + 8, pixels + 8), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.text((0, 0), character, font=font, embedded_color=True)
+        image = image.crop(image.getbbox() or (0, 0, pixels, pixels))
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        return tk.PhotoImage(data=base64.b64encode(buffer.getvalue()))
+    except Exception:
+        return None
 
 
 def level_fraction(rms):
@@ -92,6 +158,8 @@ class Overlay:
         self.offset_y = config.get("overlay_offset_y", 130)
         self.width = config.get("overlay_width", 260)
         self.enabled = config.get("overlay", True)
+        self.follow_focus = config.get("overlay_follow_focus", True)
+        self.emoji_char = config.get("overlay_emoji", "\U0001F99C")
 
         self.queue = queue.Queue()
         self.level = 0.0          # written by the audio thread, read by Tk
@@ -100,6 +168,7 @@ class Overlay:
         self._label_override = None
         self._hide_at = None
         self._stopping = False
+        self._visible = False
         self._started = time.monotonic()
 
         self.root = tk.Tk()
@@ -116,6 +185,9 @@ class Overlay:
             bg=CHROMA_KEY, highlightthickness=0, bd=0,
         )
         self.canvas.pack()
+        # Held on the instance: Tk keeps only a weak reference to images, and a
+        # collected PhotoImage silently draws nothing.
+        self.emoji = emoji_photo(self.emoji_char, EMOJI_PX) if self.emoji_char else None
         self._place()
         self.root.update_idletasks()
         self._make_unclickable()
@@ -124,10 +196,15 @@ class Overlay:
     # ---------------------------------------------------------------- window
 
     def _place(self):
-        screen_w = self.root.winfo_screenwidth()
-        screen_h = self.root.winfo_screenheight()
-        x = (screen_w - self.width) // 2
-        y = screen_h - self.offset_y
+        """Centre the lozenge near the bottom of whichever screen you're on."""
+        area = active_work_area() if self.follow_focus else None
+        if area:
+            left, top, right, bottom = area
+            x = left + (right - left - self.width) // 2
+            y = bottom - self.offset_y
+        else:
+            x = (self.root.winfo_screenwidth() - self.width) // 2
+            y = self.root.winfo_screenheight() - self.offset_y
         self.root.geometry(f"{self.width}x{HEIGHT}+{x}+{y}")
 
     def _hwnd(self):
@@ -198,7 +275,13 @@ class Overlay:
 
         if self.state is None:
             self.root.withdraw()
+            self._visible = False
         else:
+            if not self._visible:
+                # Work out the screen only as it appears. Doing it every frame
+                # would make it chase the mouse around mid-utterance.
+                self._place()
+                self._visible = True
             # deiconify() on an overrideredirect window can drop topmost, so
             # reassert it every time we come back into view.
             self.root.deiconify()
@@ -227,8 +310,14 @@ class Overlay:
         _rounded_rect(self.canvas, 1, 1, self.width - 1, HEIGHT - 1,
                       HEIGHT // 2, fill=BACKGROUND, outline="#3a3a3c")
 
+        cy = HEIGHT / 2
+        left = PADDING
+        if self.emoji is not None:
+            self.canvas.create_image(left, cy, image=self.emoji, anchor="w")
+            left += EMOJI_PX + 8
+
         # Status dot, breathing while recording so it reads as live.
-        cx, cy = PADDING + DOT_RADIUS, HEIGHT / 2
+        cx = left + DOT_RADIUS
         radius = DOT_RADIUS
         if spec.get("meter"):
             radius = DOT_RADIUS + 1.5 * math.sin(elapsed * 6)
