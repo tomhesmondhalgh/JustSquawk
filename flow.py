@@ -189,8 +189,39 @@ class Recorder:
         return np.concatenate(self.chunks)[: self.max_frames]
 
 
+class Binding:
+    """One hotkey, one backend, one trigger style.
+
+    mode is "hold" (record while held, the default) or "toggle" (tap to start,
+    tap again to stop), for dictation long enough that holding a key gets tiring.
+    """
+
+    def __init__(self, vks, hotkey, backend, mode="hold"):
+        self.vks = vks
+        self.hotkey = hotkey
+        self.backend = backend
+        self.mode = mode
+        self.was_down = False
+
+    @property
+    def display(self):
+        pretty = " + ".join(p.replace("_", " ").upper()
+                            for p in self.hotkey.replace("-", "_").split("+"))
+        return pretty if self.mode == "hold" else f"{pretty} (tap)"
+
+    def down(self):
+        return win_input.are_keys_down(self.vks)
+
+    def pressed(self):
+        """True on the transition from up to down, so a held key fires once."""
+        now = self.down()
+        edge = now and not self.was_down
+        self.was_down = now
+        return edge
+
+
 def resolve_profiles(config):
-    """Turn config into [(vk, hotkey_name, backend)], loading each backend.
+    """Turn config into [Binding], loading each backend.
 
     A single-backend config with a top-level "hotkey" still works - it becomes a
     one-entry profile list.
@@ -207,26 +238,46 @@ def resolve_profiles(config):
                 if k in config}
 
     bound = []
+    # Two bindings on the same model - a hold key and a toggle key, say - should
+    # share one loaded instance rather than paying for it twice in memory.
+    loaded = {}
+
     for profile in profiles:
         hotkey = profile.get("hotkey")
         if not hotkey:
             print(f"  ! profile with no hotkey, skipping: {profile}")
             continue
         try:
-            vk = win_input.resolve_key(hotkey)
+            vks = win_input.resolve_hotkey(hotkey)
         except ValueError as exc:
             print(f"  ! {exc}")
             continue
 
-        backend, error = backends_module.build(profile, defaults)
-        if backend is None:
-            print(f"  ! {hotkey}: could not load {profile.get('backend')} - {error}")
-            continue
+        mode = profile.get("mode", "hold")
+        if mode not in ("hold", "toggle"):
+            print(f"  ! {hotkey}: unknown mode {mode!r}, using hold")
+            mode = "hold"
 
-        print(f"  {hotkey.replace('_', ' ').upper():<14} -> {backend.label}"
-              f"  (loaded in {backend.load_seconds:.1f}s)")
-        backend.warm()
-        bound.append((vk, hotkey, backend))
+        settings = dict(defaults)
+        settings.update({k: v for k, v in profile.items()
+                         if k not in ("hotkey", "mode")})
+        key = json.dumps(settings, sort_keys=True, default=str)
+
+        if key in loaded:
+            backend = loaded[key]
+            binding = Binding(vks, hotkey, backend, mode)
+            print(f"  {binding.display:<24} -> {backend.label}  (shared)")
+        else:
+            backend, error = backends_module.build(profile, defaults)
+            if backend is None:
+                print(f"  ! {hotkey}: could not load {profile.get('backend')} - {error}")
+                continue
+            loaded[key] = backend
+            binding = Binding(vks, hotkey, backend, mode)
+            print(f"  {binding.display:<24} -> {backend.label}"
+                  f"  (loaded in {backend.load_seconds:.1f}s)")
+            backend.warm()
+        bound.append(binding)
     return bound
 
 
@@ -304,7 +355,7 @@ def dictation_loop(config, args, overlay, state, tray):
     if recorder.mode == "warm":
         print("Mic held open (mic_mode: warm) - the in-use indicator stays lit.")
 
-    keys = " or ".join(k.replace("_", " ").upper() for _, k, _ in bound)
+    keys = " or ".join(b.display for b in bound)
     # Under pythonw there is no console to press Ctrl+C in, so name the way out
     # that actually exists.
     quit_hint = ("right-click the tray icon to quit" if config.get("tray", True)
@@ -322,29 +373,50 @@ def dictation_loop(config, args, overlay, state, tray):
     while not state.shutdown.is_set():
         if state.paused.is_set():
             time.sleep(0.1)
+            # Consume edges while paused, or unpausing fires a stale keypress.
+            for b in bound:
+                b.was_down = b.down()
             continue
 
-        pressed = next(((vk, key, backend) for vk, key, backend in bound
-                        if win_input.is_key_down(vk)), None)
-        if pressed is None:
+        triggered = next((b for b in bound if b.pressed()), None)
+        if triggered is None:
             time.sleep(POLL_SECONDS)
             continue
-        vk, hotkey, backend = pressed
+        binding, backend, vks = triggered, triggered.backend, triggered.vks
 
         recorder.start()
-        overlay.show("recording", label=f"Listening · {backend.label}")
+        latched = binding.mode == "toggle"
+        # "Tap to stop" rather than "Listening" in latched mode: it names the way
+        # out, and it's short enough to fit beside the meter without ellipsis.
+        lead = "Tap to stop" if latched else "Listening"
+        overlay.show("recording", label=f"{lead} · {backend.label}")
         state.status = f"Listening ({backend.label})"
         tray.set_state("recording", f"JustSquawk - listening · {backend.label}")
         if config.get("beep", True):
             beep(880, 40)  # tone plays after the stream is live, so "go" is honest
-        print(f"[{backend.label}] recording...", end="", flush=True)
+        print(f"[{backend.label}] recording{' (latched)' if latched else ''}...",
+              end="", flush=True)
 
         started = time.monotonic()
-        while win_input.is_key_down(vk):
-            time.sleep(POLL_SECONDS)
-            if time.monotonic() - started > max_seconds:
+        if latched:
+            # Let go of the starting tap before watching for the stopping one,
+            # otherwise one press both starts and stops the recording.
+            win_input.wait_for_key_release(vks)
+            binding.was_down = False
+            while time.monotonic() - started <= max_seconds:
+                if binding.pressed():
+                    break
+                if state.shutdown.is_set():
+                    break
+                time.sleep(POLL_SECONDS)
+            else:
                 print(" (hit max length)", end="")
-                break
+        else:
+            while win_input.are_keys_down(vks):
+                time.sleep(POLL_SECONDS)
+                if time.monotonic() - started > max_seconds:
+                    print(" (hit max length)", end="")
+                    break
 
         audio = recorder.stop()
         overlay.level = 0.0
@@ -356,7 +428,9 @@ def dictation_loop(config, args, overlay, state, tray):
             print(f" too short ({seconds:.2f}s), ignoring")
             overlay.hide()
             tray.set_state("idle")
-            win_input.wait_for_key_release(vk)
+            win_input.wait_for_key_release(vks)
+            for b in bound:
+                b.was_down = b.down()
             continue
 
         overlay.show("transcribing", label=f"Transcribing · {backend.label}")
@@ -389,7 +463,8 @@ def dictation_loop(config, args, overlay, state, tray):
         write_log(log_mode, {
             "time": datetime.now().isoformat(timespec="seconds"),
             "backend": backend.label,
-            "hotkey": hotkey,
+            "hotkey": binding.hotkey,
+            "mode": binding.mode,
             "audio_s": round(seconds, 2),
             "latency_s": round(elapsed, 2),
             "speed_x": round(seconds / elapsed, 1) if elapsed else None,
@@ -416,13 +491,17 @@ def dictation_loop(config, args, overlay, state, tray):
 
         print(f"  {text.strip()}")
         # Our synthetic Ctrl+V must not collide with a still-held trigger key.
-        win_input.wait_for_key_release(vk)
+        win_input.wait_for_key_release(vks)
         if deliver(text, config):
             overlay.show("done", label=f"Pasted · {backend.label}", hide_after=1.0)
         else:
             overlay.show("error", label="Paste failed", hide_after=2.5)
         state.status = "Ready"
         tray.set_state("idle")
+        # Re-baseline every binding: the keys pressed during this utterance must
+        # not read as a fresh trigger on the next pass.
+        for b in bound:
+            b.was_down = b.down()
 
     print("Dictation loop ended.")
 

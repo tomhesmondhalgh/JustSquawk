@@ -43,6 +43,11 @@ VK_CODES = {
     "f13": 0x7C, "f14": 0x7D, "f15": 0x7E, "f16": 0x7F,
     "f17": 0x80, "f18": 0x81, "f19": 0x82, "f20": 0x83,
     "f21": 0x84, "f22": 0x85, "f23": 0x86, "f24": 0x87,
+    # Only sensible as part of a combination - on their own these do something
+    # in nearly every application.
+    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+    "space": 0x20, "insert": 0x2D, "home": 0x24, "end": 0x23,
+    "page_up": 0x21, "page_down": 0x22,
 }
 
 
@@ -63,9 +68,26 @@ def resolve_key(name):
     return VK_CODES[key]
 
 
+def resolve_hotkey(name):
+    """Accept a single key or a combination: 'right_ctrl' or 'left_ctrl+up'.
+
+    Combinations matter for toggle bindings, where a single tap starts recording
+    and could otherwise be triggered by brushing a key.
+    """
+    parts = [p for p in str(name).replace("-", "_").split("+") if p.strip()]
+    if not parts:
+        raise ValueError(f"Empty hotkey {name!r}")
+    return tuple(resolve_key(p) for p in parts)
+
+
 def is_key_down(vk):
     """True while the key is physically held. Top bit = currently down."""
     return bool(user32.GetAsyncKeyState(vk) & 0x8000)
+
+
+def are_keys_down(vks):
+    """True only while every key in the combination is held."""
+    return all(is_key_down(vk) for vk in vks)
 
 
 # --------------------------------------------------------------------------
@@ -206,9 +228,11 @@ def send_paste():
     return sent == len(events)
 
 
-def wait_for_key_release(vk, timeout=5.0):
-    """Let the physical key come up before we synthesise our own modifiers,
+def wait_for_key_release(vks, timeout=5.0):
+    """Let the physical keys come up before we synthesise our own modifiers,
     otherwise a still-held Ctrl can combine with what we send."""
+    if isinstance(vks, int):
+        vks = (vks,)
     deadline = time.monotonic() + timeout
-    while is_key_down(vk) and time.monotonic() < deadline:
+    while any(is_key_down(vk) for vk in vks) and time.monotonic() < deadline:
         time.sleep(0.01)

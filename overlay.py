@@ -22,6 +22,7 @@ import math
 import queue
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 
 # Any pixel painted this colour becomes a hole in the window. Chosen because
 # nothing in the design uses it.
@@ -48,8 +49,30 @@ STATES = {
 HEIGHT = 44
 PADDING = 16
 DOT_RADIUS = 5
-BAR_COUNT = 14
 FRAME_MS = 50
+
+# A compact meter, right-aligned so it can never collide with the label however
+# long the backend name is.
+BAR_COUNT = 5
+BAR_WIDTH = 2
+BAR_GAP = 4
+BAR_MAX_HEIGHT = 12
+LABEL_GAP = 10
+
+# Speech RMS sits around 0.02-0.1, so a linear meter spends its life in the
+# bottom two bars and tells you nothing. Decibels are how audio meters are
+# actually scaled. -48 dB is a quiet room, -12 dB is talking firmly into the mic.
+LEVEL_FLOOR_DB = -48.0
+LEVEL_CEIL_DB = -12.0
+
+
+def level_fraction(rms):
+    """Map a raw RMS amplitude to 0..1 on a decibel scale."""
+    if rms <= 1e-7:
+        return 0.0
+    db = 20.0 * math.log10(rms)
+    span = LEVEL_CEIL_DB - LEVEL_FLOOR_DB
+    return max(0.0, min(1.0, (db - LEVEL_FLOOR_DB) / span))
 
 
 def _rounded_rect(canvas, x1, y1, x2, y2, radius, **kwargs):
@@ -86,6 +109,8 @@ class Overlay:
         self.root.attributes("-transparentcolor", CHROMA_KEY)
         self.root.configure(bg=CHROMA_KEY)
 
+        # A real font object, so label widths can be measured rather than guessed.
+        self.font = tkfont.Font(family="Segoe UI", size=10)
         self.canvas = tk.Canvas(
             self.root, width=self.width, height=HEIGHT,
             bg=CHROMA_KEY, highlightthickness=0, bd=0,
@@ -182,6 +207,16 @@ class Overlay:
 
         self.root.after(FRAME_MS, self._tick)
 
+    def _fit(self, text, max_px):
+        """Trim a label to fit, so a long backend name can't run under the meter."""
+        if max_px <= 0:
+            return ""
+        if self.font.measure(text) <= max_px:
+            return text
+        while text and self.font.measure(text + "…") > max_px:
+            text = text[:-1]
+        return text + "…"
+
     def _draw(self):
         spec = STATES.get(self.state, {})
         colour = spec.get("colour", MUTED)
@@ -203,32 +238,35 @@ class Overlay:
         if spec.get("dots"):
             label += "." * (1 + int(elapsed * 3) % 3)
 
+        # Reserve the meter's space first, then give the label whatever is left.
         text_x = cx + DOT_RADIUS + 10
-        self.canvas.create_text(text_x, cy, text=label, anchor="w",
-                                fill=TEXT, font=("Segoe UI", 10))
-
+        right_edge = self.width - PADDING
         if spec.get("meter"):
-            self._draw_meter(text_x + 74, cy)
+            meter_width = BAR_COUNT * BAR_WIDTH + (BAR_COUNT - 1) * BAR_GAP
+            meter_x = right_edge - meter_width
+            self._draw_meter(meter_x, cy)
+            available = meter_x - LABEL_GAP - text_x
+        else:
+            available = right_edge - text_x
+
+        self.canvas.create_text(text_x, cy, text=self._fit(label, available),
+                                anchor="w", fill=TEXT, font=self.font)
 
     def _draw_meter(self, x, cy):
         """Live input level, so a dead or muted mic is obvious immediately."""
         # Attack fast, release slow - matches how level meters are expected to move.
-        target = min(1.0, self.level * 3.2)
+        target = level_fraction(self.level)
         self._smoothed += (target - self._smoothed) * (0.5 if target > self._smoothed else 0.15)
 
-        available = self.width - PADDING - x
-        spacing = max(3.0, available / BAR_COUNT)
         for i in range(BAR_COUNT):
             fraction = (i + 1) / BAR_COUNT
             lit = self._smoothed >= fraction
-            # Random jitter would look busier, but a truthful meter is more
-            # useful than a decorative one.
-            height = 4 + 12 * fraction
-            bar_x = x + i * spacing
+            height = 4 + (BAR_MAX_HEIGHT - 4) * fraction
+            bar_x = x + i * (BAR_WIDTH + BAR_GAP) + BAR_WIDTH / 2
             self.canvas.create_line(
                 bar_x, cy - height / 2, bar_x, cy + height / 2,
-                width=2, capstyle=tk.ROUND,
-                fill="#30d158" if lit and fraction < 0.8 else
+                width=BAR_WIDTH, capstyle=tk.ROUND,
+                fill="#30d158" if lit and fraction < 0.9 else
                      ("#ff453a" if lit else "#3a3a3c"),
             )
 
@@ -259,12 +297,21 @@ if __name__ == "__main__":
     overlay = Overlay({"overlay": True})
 
     def demo():
-        for state, seconds in [("loading", 2), ("recording", 4),
-                               ("transcribing", 2), ("done", 1.5)]:
-            overlay.show(state)
+        # The longest labels the app can actually produce, so the demo shows
+        # whether text and meter collide rather than a best case.
+        steps = [
+            ("loading", None, 2),
+            ("recording", "Listening · parakeet", 4),
+            ("recording", "Tap to stop · parakeet", 4),
+            ("transcribing", "Transcribing · parakeet", 2),
+            ("done", "Pasted · parakeet", 1.5),
+        ]
+        for state, label, seconds in steps:
+            overlay.show(state, label=label)
             end = time.monotonic() + seconds
             while time.monotonic() < end:
-                overlay.level = abs(math.sin(time.monotonic() * 2)) * 0.3
+                # Sweep the whole level range so every bar lights in turn.
+                overlay.level = 0.005 + abs(math.sin(time.monotonic())) * 0.25
                 time.sleep(0.03)
         overlay.hide()
         time.sleep(1)

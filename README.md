@@ -13,12 +13,32 @@ cd justsquawk
 .\.venv\Scripts\python.exe flow.py
 ```
 
-Two backends load together, each on its own key:
-
-| Hold | Backend | When |
+| Key | Backend | When |
 |---|---|---|
-| **Right Ctrl** | Parakeet TDT int8 | **Default for everything.** Measured 2.5x faster than Whisper on real speech, equally accurate, and better punctuated — it produced the question mark and clause comma Whisper missed. |
-| **Right Alt** | Whisper `small.en` | When dictating an unusual name. The only backend that accepts the `vocabulary` list as hotwords, so it can be biased towards a word it would otherwise mishear. Parakeet has no prompt to bias, so for it only `replacements` apply — and those correct text after the fact rather than helping it hear correctly. |
+| **Hold Right Ctrl** | Parakeet TDT int8 | **Default for everything.** Measured 2.5x faster than Whisper on real speech, equally accurate, and better punctuated — it produced the question mark and clause comma Whisper missed. |
+| **Tap Scroll Lock** | Parakeet TDT int8 | Same backend, latched: tap to start, tap again to stop. For dictation long enough that holding a key gets tiring. |
+| **Hold Right Alt** | Whisper `small.en` | When dictating an unusual name. The only backend that accepts the `vocabulary` list as hotwords, so it can be biased towards a word it would otherwise mishear. Parakeet has no prompt to bias, so for it only `replacements` apply — and those correct text after the fact rather than helping it hear correctly. |
+
+## Hold or toggle
+
+Each profile takes a `mode`:
+
+- **`hold`** (default) records while the key is down. No risk of leaving the mic live.
+- **`toggle`** records from one tap until the next. The lozenge says **Tap to stop** and
+  the mic indicator stays lit, so it's visible — but you have to remember to stop it.
+  `max_seconds` (default 120) ends it regardless.
+
+A hotkey can also be a combination — `"hotkey": "left_ctrl+up"` — which is worth using
+for toggle bindings, since a single tap is easier to trigger by accident than a hold.
+
+Two rules when choosing keys. **Don't reuse a key that a hold profile already uses**: on
+`right_ctrl+up`, holding Right Ctrl would start the hold recording before you reached
+Up. And prefer keys that do nothing on their own — `right_ctrl`, `right_alt`,
+`scroll_lock`, `pause`, `f13`–`f24`. Keys like `up` or `space` still reach the focused
+app, so tapping one moves your cursor before the text arrives.
+
+Profiles sharing identical backend settings share one loaded model, so the hold and
+toggle bindings above cost 631 MB between them rather than twice that.
 
 **Moonshine was removed.** Fastest by a whisker, but it hallucinated a sentence that was
 never spoken — recoverable in a note, not in client correspondence. Re-add it by putting
@@ -89,6 +109,13 @@ active, and hides itself when idle:
 
 The level meter is the useful part: it moves with your actual voice, so a muted or
 wrong-input mic is obvious immediately rather than after a failed transcription.
+
+It's five small bars, right-aligned, and the label is measured with the real font and
+trimmed to fit the space left over — so a long backend name can never run underneath it.
+The bars are scaled in **decibels**, not raw amplitude: speech RMS sits around 0.02–0.1,
+so a linear meter spends its whole life in the bottom bar or two and tells you nothing.
+`LEVEL_FLOOR_DB` and `LEVEL_CEIL_DB` in `overlay.py` set the range, currently −48 dB
+(quiet room) to −12 dB (talking firmly into the mic).
 
 Two Windows flags make it safe to have on screen. `WS_EX_NOACTIVATE` stops it taking
 keyboard focus — without that, our synthetic Ctrl+V would land in the lozenge instead

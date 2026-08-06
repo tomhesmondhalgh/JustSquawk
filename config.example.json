@@ -1,9 +1,11 @@
 {
   "_comment": "Copy this to config.json and edit. config.json is gitignored, so your own vocabulary, colleagues' names and device choices stay on your machine.",
 
-  "_comment_profiles": "Each profile binds one key to one backend, all loaded and warm together. Parakeet is the default: faster than Whisper and better punctuated. Whisper is kept because it is the only backend that accepts the vocabulary list as hotwords, so it can be biased towards unusual names. Right Shift is deliberately unused: holding Shift for 8 seconds can trigger Windows FilterKeys. Right Alt is AltGr on a UK layout but types nothing when held alone. Other valid keys: left_ctrl, right_shift, caps_lock, scroll_lock, pause, f13-f24.",
+  "_comment_profiles": "Each profile binds one hotkey to one backend, all loaded and warm together. mode is 'hold' (record while held, the default) or 'toggle' (tap to start, tap again to stop) for dictation long enough that holding a key gets tiring. A hotkey can be a combination: 'left_ctrl+up'. Keys that do nothing on their own: right_ctrl, right_alt, right_shift, scroll_lock, pause, f13-f24. Keys like up, space and home only make sense as part of a combination, since on their own they act in whatever app has focus. Right Shift is deliberately unused: holding Shift for 8 seconds can trigger Windows FilterKeys.",
+  "_comment_toggle_key": "A toggle binding fires on a single tap, so give it a combination or an inert key rather than something easy to brush. Do not reuse a key that a hold profile already uses - holding it would start the hold recording before you reach the second key.",
   "profiles": [
     { "hotkey": "right_ctrl", "backend": "parakeet", "model": "nemo-parakeet-tdt-0.6b-v2", "quantization": "int8", "label": "parakeet" },
+    { "hotkey": "scroll_lock", "mode": "toggle", "backend": "parakeet", "model": "nemo-parakeet-tdt-0.6b-v2", "quantization": "int8", "label": "parakeet" },
     { "hotkey": "right_alt", "backend": "faster-whisper", "model": "small.en", "label": "whisper" }
   ],
 
