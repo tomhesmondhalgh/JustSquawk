@@ -13,6 +13,7 @@ The icon colour mirrors the overlay so you can tell at a glance what it's doing.
 import json
 import os
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).parent
@@ -83,34 +84,64 @@ class Tray:
 
     # ------------------------------------------------------------- updates
 
-    def _update_text(self, _=None):
+    def _update_status(self, _=None):
         if self.updater is None:
             return "Updates unavailable"
-        return self.updater.describe()
+        return self.updater.status_line()
 
-    def _update_clicked(self, *_):
-        """One item, two jobs: check when up to date, apply when behind.
+    def _install_visible(self, _=None):
+        """Install only appears when there is genuinely something to install,
+        rather than one item that silently means different things."""
+        return self.updater is not None and self.updater.can_install()
 
-        Runs on a thread - a network fetch on the menu's thread would freeze
-        the tray while it waited.
-        """
+    def _install_label(self, _=None):
+        return self.updater.install_label() if self.updater else ""
+
+    def _refresh(self):
+        try:
+            if self.icon is not None:
+                self.icon.update_menu()
+        except Exception:
+            pass
+
+    def _check_clicked(self, *_):
+        """Runs on a thread: a network fetch on the menu's thread freezes the
+        tray until it returns."""
         if self.updater is None:
             return
 
         def work():
-            if self.updater.behind > 0:
-                ok, message = self.updater.apply()
-                print(f"  update: {message}")
-            else:
-                self.updater.check()
-                print(f"  update: {self.updater.describe()}")
-            try:
-                if self.icon is not None:
-                    self.icon.update_menu()
-            except Exception:
-                pass
+            self._refresh()  # show "checking…" straight away
+            self.updater.check(announce=True)
+            print(f"  {self.updater.status_line()}")
+            self._refresh()
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _install_clicked(self, *_):
+        if self.updater is None:
+            return
+
+        def work():
+            self._refresh()
+            ok, message = self.updater.install()
+            print(f"  update: {message}")
+            self.notify(message, "Updated" if ok else "Update failed")
+            self._refresh()
+            if ok and self.on_restart:
+                time.sleep(1.5)  # let the notification be seen before we vanish
+                self.on_restart()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def notify(self, message, title=None):
+        """A Windows notification. The tray has no other way to say anything:
+        under pythonw.exe there is no console for print() to reach."""
+        try:
+            if self.icon is not None:
+                self.icon.notify(message, title or "JustSquawk")
+        except Exception:
+            pass  # notifications are unavailable in some sessions
 
     # ------------------------------------------------------------- recent
 
@@ -267,8 +298,12 @@ class Tray:
             pystray.MenuItem("Open config.json", self._open_config),
             pystray.MenuItem("Open log", self._open_log),
             pystray.Menu.SEPARATOR,
-            # Label doubles as the status: "Up to date", or how far behind.
-            pystray.MenuItem(self._update_text, self._update_clicked),
+            # Status is a label, not a button: one item that means "check"
+            # sometimes and "install" other times is impossible to predict.
+            pystray.MenuItem(self._update_status, None, enabled=False),
+            pystray.MenuItem("Check for updates now", self._check_clicked),
+            pystray.MenuItem(self._install_label, self._install_clicked,
+                             visible=self._install_visible),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", self._quit),
         )
@@ -385,6 +420,9 @@ class NullTray:
 
     def set_state(self, *a, **k):
         pass
+
+    def notify(self, message, title=None):
+        print(f"  {title or 'JustSquawk'}: {message}")
 
     def stop(self):
         pass

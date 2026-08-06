@@ -9,6 +9,9 @@ Pulling code and restarting means running something you have not read on this
 machine, so it is always an explicit choice.
 
 config.json is gitignored, so an update never disturbs your own settings.
+
+Every operation records why it ended as it did, because under pythonw.exe there
+is no console: if the tray cannot say what happened, nothing can.
 """
 
 import hashlib
@@ -19,23 +22,29 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).parent
-REQUIREMENTS = ROOT / "requirements.txt"
 
 # Enough for a slow network, short enough that the tray menu never feels stuck.
 GIT_TIMEOUT = 60
 PIP_TIMEOUT = 600
 
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-def _git(*args, timeout=GIT_TIMEOUT):
-    """Run git in the project directory. Returns (ok, output)."""
+
+def _git(root, *args, timeout=GIT_TIMEOUT, strip=True):
+    """Run git in a directory. Returns (ok, output).
+
+    strip=False matters for `status --porcelain`, whose lines are "XY path" -
+    an unstaged edit begins with a space, so stripping the output removes the
+    first character of the first filename.
+    """
     try:
         result = subprocess.run(
-            ["git", "-C", str(ROOT), *args],
+            ["git", "-C", str(root), *args],
             capture_output=True, text=True, timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=NO_WINDOW,
         )
-        output = (result.stdout + result.stderr).strip()
-        return result.returncode == 0, output
+        output = result.stdout + result.stderr
+        return result.returncode == 0, (output.strip() if strip else output)
     except FileNotFoundError:
         return False, "git is not installed"
     except subprocess.TimeoutExpired:
@@ -44,10 +53,14 @@ def _git(*args, timeout=GIT_TIMEOUT):
         return False, str(exc)
 
 
-def _requirements_hash():
-    if not REQUIREMENTS.exists():
-        return ""
-    return hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
+def _ago(seconds):
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)}h ago"
+    return f"{int(seconds // 86400)}d ago"
 
 
 class Updater:
@@ -57,105 +70,151 @@ class Updater:
     thread, and a network fetch there would freeze it.
     """
 
-    def __init__(self, on_restart=None, interval_minutes=60):
+    def __init__(self, root=ROOT, on_restart=None, interval_minutes=60,
+                 notify=None):
+        self.root = Path(root)
         self.on_restart = on_restart
+        self.notify = notify or (lambda message, title=None: None)
         self.interval = max(5, interval_minutes) * 60
+
         self.behind = 0
-        self.message = "Not checked yet"
-        self.busy = False
+        self.checked_at = None
+        self.problem = None      # why checking or updating could not proceed
+        self.busy = None         # "checking" / "updating" while in progress
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
     # ------------------------------------------------------------- state
 
-    def describe(self):
-        """One line for the tray menu."""
-        if self.busy:
-            return "Checking for updates…"
-        if self.behind > 0:
+    def status_line(self):
+        """The disabled line at the top of the update section."""
+        if self.busy == "checking":
+            return "Updates: checking…"
+        if self.busy == "updating":
+            return "Updates: installing…"
+        if self.problem:
+            return f"Updates: {self.problem}"
+        if self.checked_at is None:
+            return "Updates: not checked yet"
+        age = _ago(time.monotonic() - self.checked_at)
+        if self.behind:
             plural = "commit" if self.behind == 1 else "commits"
-            return f"Update available — {self.behind} {plural}"
-        return self.message
+            return f"Updates: {self.behind} new {plural} ({age})"
+        return f"Updates: up to date ({age})"
 
-    def _read_state(self):
-        ok, branch = _git("rev-parse", "--abbrev-ref", "HEAD")
-        if not ok:
-            return 0, "Not a git checkout"
-        ok, _ = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
-        if not ok:
-            return 0, "No GitHub remote set up"
-        ok, count = _git("rev-list", "--count", "HEAD..@{u}")
-        if not ok:
-            return 0, "Could not compare with GitHub"
-        try:
-            behind = int(count.strip() or 0)
-        except ValueError:
-            behind = 0
-        return behind, ("Up to date" if behind == 0 else "")
+    def install_label(self):
+        plural = "commit" if self.behind == 1 else "commits"
+        return f"Install {self.behind} {plural} and restart"
 
-    # ------------------------------------------------------------- actions
+    def can_install(self):
+        return bool(self.behind) and self.busy is None
 
-    def check(self):
+    # ------------------------------------------------------------- checking
+
+    def check(self, announce=False):
         """Fetch and update the counters. Safe to call from any thread."""
         with self._lock:
             if self.busy:
                 return
-            self.busy = True
+            self.busy = "checking"
         try:
-            ok, output = _git("fetch", "--quiet")
+            ok, output = _git(self.root, "rev-parse", "--abbrev-ref",
+                              "--symbolic-full-name", "@{u}")
             if not ok:
-                self.behind, self.message = 0, f"Check failed: {output.splitlines()[0][:60]}"
+                self.problem, self.behind = "no GitHub remote set up", 0
+                if announce:
+                    self.notify("This copy isn't linked to GitHub, so it can't "
+                                "check for updates.", "No remote")
                 return
-            self.behind, self.message = self._read_state()
-        finally:
-            self.busy = False
 
-    def apply(self):
-        """Fast-forward to the remote, reinstall if dependencies changed, and
-        restart. Returns (ok, message)."""
+            ok, output = _git(self.root, "fetch", "--quiet")
+            if not ok:
+                first = output.splitlines()[0] if output else "unknown error"
+                self.problem, self.behind = "check failed", 0
+                if announce:
+                    self.notify(f"Could not reach GitHub.\n{first[:120]}",
+                                "Check failed")
+                return
+
+            ok, count = _git(self.root, "rev-list", "--count", "HEAD..@{u}")
+            self.behind = int(count.strip() or 0) if ok and count.strip().isdigit() else 0
+            self.problem = None
+            self.checked_at = time.monotonic()
+
+            if announce:
+                if self.behind:
+                    plural = "commit" if self.behind == 1 else "commits"
+                    self.notify(f"{self.behind} new {plural} available.\n"
+                                f"Choose Install to update and restart.",
+                                "Update available")
+                else:
+                    self.notify("You're on the latest version.", "Up to date")
+        finally:
+            self.busy = None
+
+    # ------------------------------------------------------------- applying
+
+    def install(self):
+        """Fast-forward, reinstall dependencies if needed, restart.
+
+        Returns (ok, message); the message is always shown to the user.
+        """
         with self._lock:
             if self.busy:
-                return False, "Busy"
-            self.busy = True
+                return False, "Something else is already running."
+            self.busy = "updating"
         try:
-            ok, dirty = _git("status", "--porcelain")
+            ok, dirty = _git(self.root, "status", "--porcelain", strip=False)
             if not ok:
-                return False, f"Could not read the working tree: {dirty}"
+                self.problem = "cannot read the working tree"
+                return False, f"Could not read the working tree.\n{dirty[:120]}"
             if dirty.strip():
-                changed = len(dirty.strip().splitlines())
-                return False, (f"{changed} local change(s) not committed - "
-                               f"not updating. Commit or discard them first.")
+                # Porcelain lines are "XY path", and an unstaged edit starts
+                # with a space - so strip() before slicing eats the first
+                # letter of the filename.
+                lines = [line for line in dirty.splitlines() if line.strip()]
+                count = len(lines)
+                files = ", ".join(line[3:] for line in lines[:3])
+                self.problem = f"{count} local change(s) block updating"
+                return False, (f"{count} file(s) changed here and not committed, "
+                               f"so updating would overwrite them:\n{files}")
 
-            before = _requirements_hash()
-            # Fast-forward only: if the histories have diverged, say so rather
-            # than creating a merge commit nobody asked for.
-            ok, output = _git("pull", "--ff-only")
+            requirements = self.root / "requirements.txt"
+            before = (hashlib.sha256(requirements.read_bytes()).hexdigest()
+                      if requirements.exists() else "")
+
+            # Fast-forward only: a diverged history should stop, not silently
+            # produce a merge commit.
+            ok, output = _git(self.root, "pull", "--ff-only")
             if not ok:
-                return False, f"Pull failed: {output.splitlines()[0][:80]}"
+                first = output.splitlines()[0] if output else "unknown error"
+                self.problem = "pull failed"
+                return False, f"Could not pull.\n{first[:160]}"
 
-            if _requirements_hash() != before:
-                # The update added or changed a dependency, so the environment
-                # needs to catch up before the new code runs.
-                if not self._install_requirements():
-                    return False, ("Updated, but installing new dependencies "
-                                   "failed - run setup.ps1")
+            after = (hashlib.sha256(requirements.read_bytes()).hexdigest()
+                     if requirements.exists() else "")
+            if after != before:
+                if not self._install_requirements(requirements):
+                    self.problem = "dependencies need installing"
+                    return False, ("Updated, but new dependencies failed to "
+                                   "install. Run setup.ps1 in the project folder.")
 
-            if self.on_restart:
-                threading.Thread(target=self.on_restart, daemon=True).start()
-            return True, "Updated - restarting"
+            ok, head = _git(self.root, "log", "-1", "--format=%h %s")
+            self.behind, self.problem = 0, None
+            self.checked_at = time.monotonic()
+            return True, f"Updated to {head or 'the latest version'}.\nRestarting…"
         finally:
-            self.busy = False
+            self.busy = None
 
-    @staticmethod
-    def _install_requirements():
+    def _install_requirements(self, requirements):
         try:
             result = subprocess.run(
-                [sys.executable, "-m", "pip", "install", "-r", str(REQUIREMENTS)],
+                [sys.executable, "-m", "pip", "install", "-r", str(requirements)],
                 capture_output=True, text=True, timeout=PIP_TIMEOUT,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                creationflags=NO_WINDOW,
             )
             if result.returncode != 0:
-                print(f"  ! pip install failed: {result.stderr.strip()[:200]}")
+                print(f"  ! pip install failed: {result.stderr.strip()[:300]}")
             return result.returncode == 0
         except Exception as exc:
             print(f"  ! pip install failed: {type(exc).__name__}: {exc}")
@@ -166,9 +225,15 @@ class Updater:
     def start_background(self, check_on_start=True):
         def loop():
             if check_on_start:
-                time.sleep(20)  # let the models finish loading first
+                time.sleep(15)  # let the models finish loading first
                 self.check()
-                print(f"  updates: {self.describe()}")
+                print(f"  {self.status_line()}")
+                # Only interrupt for something actionable.
+                if self.behind:
+                    plural = "commit" if self.behind == 1 else "commits"
+                    self.notify(f"{self.behind} new {plural} available.\n"
+                                f"Tray menu → Install to update.",
+                                "Update available")
             while not self._stop.wait(self.interval):
                 self.check()
 

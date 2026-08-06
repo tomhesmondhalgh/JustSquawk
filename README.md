@@ -98,9 +98,22 @@ MME, DirectSound and WASAPI, which would otherwise be three identical lines.
 ## Updating from the tray
 
 Running this on two machines means changes made on one need to reach the other. The tray
-checks GitHub on startup and hourly, and its last menu line shows the result: **Up to
-date**, or **Update available — 3 commits**. Clicking it checks when up to date, and when
-behind it pulls, reinstalls dependencies if `requirements.txt` changed, and restarts.
+shows three things:
+
+```
+Updates: 2 new commits (4 min ago)     <- a label, not a button
+Check for updates now
+Install 2 commits and restart          <- only appears when there is something to install
+```
+
+The status line always says when it last checked, so "up to date" can be trusted or
+distrusted on its own evidence. **Install** appears only when there are commits waiting;
+clicking it pulls, reinstalls dependencies if `requirements.txt` changed, and restarts.
+
+Every outcome raises a **Windows notification** — updated, nothing to do, network
+failure, or refused because of local changes. That matters more than it sounds: under
+`pythonw.exe` there is no console, so without notifications a failed update and a
+successful one look identical.
 
 It is deliberately cautious:
 

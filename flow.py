@@ -653,6 +653,7 @@ def main():
             print("    start it again from the Start menu shortcut")
         state.request_shutdown()
 
+    # notify is wired after the tray exists; until then messages go to flow.log.
     updater = updates.Updater(
         on_restart=restart,
         interval_minutes=config.get("update_check_minutes", 60),
@@ -674,6 +675,7 @@ def main():
     tray = (Tray(state, config, summary, on_device_change=change_device,
                  updater=updater, on_restart=restart)
             if config.get("tray", True) else NullTray())
+    updater.notify = tray.notify  # so background checks can speak too
     if config.get("update_check", True):
         updater.start_background(config.get("update_check_on_start", True))
     state.on_shutdown(updater.stop)
