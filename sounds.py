@@ -6,14 +6,23 @@ click at each edge. This module fixes all three - sine waves, a low default
 volume, and a raised-cosine attack and release so the tone fades rather than
 snaps.
 
-The audio is built as a WAV in memory at import and played with SND_MEMORY, so
-there is no file on disk and no dependency beyond the standard library.
+The audio is generated rather than shipped, then written to two small WAVs in
+the system temp directory. That indirection is forced: winsound refuses
+SND_MEMORY together with SND_ASYNC, and playing from memory synchronously costs
+over a second of overhead on this machine - long enough that the "you can speak
+now" cue would arrive after you had started speaking. Playing an async file
+returns in under 30 ms.
+
+No dependency beyond the standard library.
 
 Run this file directly to hear each option.
 """
 
+import atexit
 import io
 import math
+import os
+import tempfile
 import wave
 
 RATE = 44100
@@ -72,6 +81,8 @@ def _build(volume):
 
 
 _cache = {}
+_files = {}
+_warned = False
 
 
 def _clips(volume):
@@ -81,14 +92,41 @@ def _clips(volume):
     return _cache[key]
 
 
+def _paths(volume):
+    """Write the clips to temp files once, since async playback needs a file."""
+    key = round(volume, 3)
+    if key not in _files:
+        folder = os.path.join(tempfile.gettempdir(), "justsquawk")
+        os.makedirs(folder, exist_ok=True)
+        written = {}
+        for name, data in _clips(key).items():
+            path = os.path.join(folder, f"{name}_{int(key * 100):03d}.wav")
+            with open(path, "wb") as handle:
+                handle.write(data)
+            written[name] = path
+        _files[key] = written
+    return _files[key]
+
+
+@atexit.register
+def _cleanup():
+    for written in _files.values():
+        for path in written.values():
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
 def play(which, style="soft", volume=0.25):
-    """Play the start or stop cue. Never raises, never blocks.
+    """Play the start or stop cue. Never raises, returns promptly.
 
     style: soft   generated sine pair (default)
            beep   the old winsound.Beep square wave
            system unobtrusive Windows system sounds
            off    silence
     """
+    global _warned
     if style == "off":
         return
     try:
@@ -105,11 +143,16 @@ def play(which, style="soft", volume=0.25):
             )
         else:
             winsound.PlaySound(
-                _clips(volume)[which],
-                winsound.SND_MEMORY | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+                _paths(volume)[which],
+                winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
             )
-    except Exception:
-        pass  # audio feedback is a nicety, never a reason to fail
+    except Exception as exc:
+        # Say so once. Silently swallowing this is how a broken cue went
+        # unnoticed the first time.
+        if not _warned:
+            _warned = True
+            print(f"  ! sound failed ({type(exc).__name__}: {exc}) - "
+                  f'set "sound": "off" in config.json to stop trying')
 
 
 if __name__ == "__main__":

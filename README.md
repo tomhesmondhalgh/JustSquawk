@@ -128,8 +128,17 @@ The original beep was harsh for three separate reasons, and all three needed fix
 it was a square wave, it played at full volume, and it started and stopped instantly,
 which puts an audible click at each edge. The replacement uses sine waves at low volume
 with a raised-cosine attack and release, so the tone fades in and out instead of
-snapping. It's generated into a WAV in memory at import and played with `SND_MEMORY`,
-so there's no audio file on disk and no dependency beyond the standard library.
+snapping.
+
+The audio is generated at runtime and written to two small WAVs under
+`%TEMP%\justsquawk`, removed on exit. That indirection is forced rather than chosen:
+`winsound` refuses `SND_MEMORY` together with `SND_ASYNC`, and playing from memory
+*synchronously* costs over a second of overhead — long enough that the "you can speak
+now" cue would arrive after you'd started speaking. Playing an async file returns in
+under 30ms. Still no dependency beyond the standard library.
+
+If playback ever fails, the app says so once in the console and `flow.log` rather than
+falling silent.
 
 The start tone still plays *after* the microphone stream is live, so it remains an
 honest "go" signal rather than a decoration.
