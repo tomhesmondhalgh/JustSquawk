@@ -27,6 +27,7 @@ import sounddevice as sd
 
 import backends as backends_module
 import cleanup
+import sounds
 import win_input
 from overlay import NullOverlay, Overlay
 from tray import NullTray, Tray
@@ -105,15 +106,18 @@ def load_config(path):
     return {k: v for k, v in config.items() if not k.startswith("_comment")}
 
 
-def beep(frequency, duration_ms):
-    """Non-blocking, so the tone never delays the start of recording."""
-    try:
-        import winsound
-        threading.Thread(
-            target=winsound.Beep, args=(frequency, duration_ms), daemon=True
-        ).start()
-    except Exception:
-        pass  # audio feedback is a nicety, never a reason to fail
+def cue(which, config):
+    """Play the start or stop tone. Runs on a thread so it never delays recording.
+
+    "beep": false in older configs still means silence.
+    """
+    style = config.get("sound", "soft" if config.get("beep", True) else "off")
+    if style == "off":
+        return
+    volume = config.get("sound_volume", 0.25)
+    threading.Thread(
+        target=sounds.play, args=(which, style, volume), daemon=True
+    ).start()
 
 
 class Recorder:
@@ -392,8 +396,7 @@ def dictation_loop(config, args, overlay, state, tray):
         overlay.show("recording", label=f"{lead} · {backend.label}")
         state.status = f"Listening ({backend.label})"
         tray.set_state("recording", f"JustSquawk - listening · {backend.label}")
-        if config.get("beep", True):
-            beep(880, 40)  # tone plays after the stream is live, so "go" is honest
+        cue("start", config)  # plays after the stream is live, so "go" is honest
         print(f"[{backend.label}] recording{' (latched)' if latched else ''}...",
               end="", flush=True)
 
@@ -421,8 +424,7 @@ def dictation_loop(config, args, overlay, state, tray):
         audio = recorder.stop()
         overlay.level = 0.0
         seconds = len(audio) / RATE
-        if config.get("beep", True):
-            beep(660, 40)
+        cue("stop", config)
 
         if seconds < min_seconds:
             print(f" too short ({seconds:.2f}s), ignoring")

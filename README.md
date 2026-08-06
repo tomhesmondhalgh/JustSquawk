@@ -106,6 +106,34 @@ Useful flags: `--model tiny.en` to try a different model without editing config,
 `--save-audio` to keep each utterance in `samples/` for debugging a misrecognition,
 `--no-overlay` for console output only.
 
+## Start and stop cues
+
+A soft rising pair of notes when the mic opens, falling when it closes. Hear every
+option, no model loading involved:
+
+```powershell
+.\.venv\Scripts\python.exe sounds.py
+```
+
+| `"sound"` | |
+|---|---|
+| `soft` (default) | Generated sine pair, A4 → E5 rising and E5 → A4 falling |
+| `beep` | The original `winsound.Beep` square wave |
+| `system` | Windows notification sounds |
+| `off` | Silence |
+
+`"sound_volume"` defaults to `0.25`.
+
+The original beep was harsh for three separate reasons, and all three needed fixing:
+it was a square wave, it played at full volume, and it started and stopped instantly,
+which puts an audible click at each edge. The replacement uses sine waves at low volume
+with a raised-cosine attack and release, so the tone fades in and out instead of
+snapping. It's generated into a WAV in memory at import and played with `SND_MEMORY`,
+so there's no audio file on disk and no dependency beyond the standard library.
+
+The start tone still plays *after* the microphone stream is live, so it remains an
+honest "go" signal rather than a decoration.
+
 ## The on-screen lozenge
 
 A small pill appears at the bottom centre of the primary screen while dictation is

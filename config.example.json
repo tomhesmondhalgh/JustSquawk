@@ -37,7 +37,10 @@
   "capitalise": true,
   "trailing_space": true,
   "restore_clipboard_after": 0.4,
-  "beep": true,
+
+  "_comment_sound": "Start and stop cues. soft = a generated sine pair, rising to start and falling to stop, with a smooth fade so there is no click. beep = the old winsound square wave. system = Windows notification sounds. off = silence. Hear them all with: python sounds.py",
+  "sound": "soft",
+  "sound_volume": 0.25,
 
   "_comment_overlay": "The on-screen lozenge. offset_y is pixels up from the bottom of the primary screen - raise it for a tall taskbar or large display scaling.",
   "overlay": true,
