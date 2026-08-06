@@ -43,6 +43,10 @@ VK_CODES = {
     "f13": 0x7C, "f14": 0x7D, "f15": 0x7E, "f16": 0x7F,
     "f17": 0x80, "f18": 0x81, "f19": 0x82, "f20": 0x83,
     "f21": 0x84, "f22": 0x85, "f23": 0x86, "f24": 0x87,
+    # Modifiers, useful in pairs: two held together do nothing in any app, which
+    # makes them safe for a toggle binding that fires on a single tap.
+    "left_alt": 0xA4,
+    "left_win": 0x5B, "right_win": 0x5C, "menu_key": 0x5D,
     # Only sensible as part of a combination - on their own these do something
     # in nearly every application.
     "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,

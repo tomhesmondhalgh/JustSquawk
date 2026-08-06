@@ -2,10 +2,10 @@
   "_comment": "Copy this to config.json and edit. config.json is gitignored, so your own vocabulary, colleagues' names and device choices stay on your machine.",
 
   "_comment_profiles": "Each profile binds one hotkey to one backend, all loaded and warm together. mode is 'hold' (record while held, the default) or 'toggle' (tap to start, tap again to stop) for dictation long enough that holding a key gets tiring. A hotkey can be a combination: 'left_ctrl+up'. Keys that do nothing on their own: right_ctrl, right_alt, right_shift, scroll_lock, pause, f13-f24. Keys like up, space and home only make sense as part of a combination, since on their own they act in whatever app has focus. Right Shift is deliberately unused: holding Shift for 8 seconds can trigger Windows FilterKeys.",
-  "_comment_toggle_key": "A toggle binding fires on a single tap, so give it a combination or an inert key rather than something easy to brush. Do not reuse a key that a hold profile already uses - holding it would start the hold recording before you reach the second key.",
+  "_comment_toggle_key": "A toggle fires on a single tap, so give it a modifier pair rather than something easy to brush. Ctrl+Win was tested and does not open the Start menu. Alternatives: left_ctrl+left_alt, or an inert single key like scroll_lock, pause or f13-f24 - though laptops often put those behind an Fn key. Do not reuse a key a hold profile already uses: on right_ctrl+up, holding Right Ctrl would start the hold recording before you reached Up. Note Ctrl+Win+Left/Right/D switch virtual desktops in Windows, so those will also start a recording if you use them.",
   "profiles": [
     { "hotkey": "right_ctrl", "backend": "parakeet", "model": "nemo-parakeet-tdt-0.6b-v2", "quantization": "int8", "label": "parakeet" },
-    { "hotkey": "scroll_lock", "mode": "toggle", "backend": "parakeet", "model": "nemo-parakeet-tdt-0.6b-v2", "quantization": "int8", "label": "parakeet" },
+    { "hotkey": "left_ctrl+left_win", "mode": "toggle", "backend": "parakeet", "model": "nemo-parakeet-tdt-0.6b-v2", "quantization": "int8", "label": "parakeet" },
     { "hotkey": "right_alt", "backend": "faster-whisper", "model": "small.en", "label": "whisper" }
   ],
 

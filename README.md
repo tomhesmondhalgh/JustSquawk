@@ -16,7 +16,7 @@ cd justsquawk
 | Key | Backend | When |
 |---|---|---|
 | **Hold Right Ctrl** | Parakeet TDT int8 | **Default for everything.** Measured 2.5x faster than Whisper on real speech, equally accurate, and better punctuated — it produced the question mark and clause comma Whisper missed. |
-| **Tap Scroll Lock** | Parakeet TDT int8 | Same backend, latched: tap to start, tap again to stop. For dictation long enough that holding a key gets tiring. |
+| **Tap Ctrl + Win** | Parakeet TDT int8 | Same backend, latched: tap to start, tap again to stop. For dictation long enough that holding a key gets tiring. |
 | **Hold Right Alt** | Whisper `small.en` | When dictating an unusual name. The only backend that accepts the `vocabulary` list as hotwords, so it can be biased towards a word it would otherwise mishear. Parakeet has no prompt to bias, so for it only `replacements` apply — and those correct text after the fact rather than helping it hear correctly. |
 
 ## Hold or toggle
@@ -28,14 +28,26 @@ Each profile takes a `mode`:
   the mic indicator stays lit, so it's visible — but you have to remember to stop it.
   `max_seconds` (default 120) ends it regardless.
 
-A hotkey can also be a combination — `"hotkey": "left_ctrl+up"` — which is worth using
-for toggle bindings, since a single tap is easier to trigger by accident than a hold.
+A hotkey can be a combination — `"hotkey": "left_ctrl+left_win"` — which is what a toggle
+wants, since a single tap is far easier to trigger by accident than a hold.
 
-Two rules when choosing keys. **Don't reuse a key that a hold profile already uses**: on
-`right_ctrl+up`, holding Right Ctrl would start the hold recording before you reached
-Up. And prefer keys that do nothing on their own — `right_ctrl`, `right_alt`,
-`scroll_lock`, `pause`, `f13`–`f24`. Keys like `up` or `space` still reach the focused
-app, so tapping one moves your cursor before the text arrives.
+**Modifier pairs are the best toggle bindings.** Two modifiers held together do nothing
+in any application, so nothing happens in your document when you tap them. Ctrl+Win was
+tested here and does *not* open the Start menu. `left_ctrl+left_alt` is the alternative.
+
+Three things to avoid:
+
+- **Don't reuse a key a hold profile already uses.** On `right_ctrl+up`, holding Right
+  Ctrl would start the hold recording before you ever reached Up.
+- **Avoid keys that act in the focused app.** `up`, `space` and `home` still reach the
+  window, so tapping one moves your cursor — and the text then pastes in the new place.
+- **Watch for combinations Windows already owns.** `Ctrl+Win+Left/Right/D` switch
+  virtual desktops, so if you use those, they'll also start a recording. `Ctrl+Shift` is
+  the layout-switch shortcut when you have more than one keyboard layout installed.
+
+Inert single keys — `scroll_lock`, `pause`, `f13`–`f24` — work too, but laptops commonly
+put them behind an `Fn` key, which makes them awkward as a hotkey. `keycheck.py` shows
+what your keyboard actually reports.
 
 Profiles sharing identical backend settings share one loaded model, so the hold and
 toggle bindings above cost 631 MB between them rather than twice that.
