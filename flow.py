@@ -27,6 +27,7 @@ import sounddevice as sd
 
 import backends as backends_module
 import cleanup
+import config_sync
 import sounds
 import updates
 import win_input
@@ -598,6 +599,10 @@ def main():
     ap.add_argument("--model", help="override the model on every profile")
     ap.add_argument("--no-overlay", action="store_true", help="hide the lozenge")
     ap.add_argument("--no-tray", action="store_true", help="hide the tray icon")
+    ap.add_argument("--sync-config", action="store_true",
+                    help="add settings shipped since your config.json was created")
+    ap.add_argument("--sync-hotkeys", action="store_true",
+                    help="also replace hotkey profiles with the shipped defaults")
     ap.add_argument("--save-audio", action="store_true",
                     help="also write each utterance to samples/ for debugging")
     args = ap.parse_args()
@@ -608,7 +613,19 @@ def main():
     sys.stderr = Tee(sys.stderr, CONSOLE_LOG)
     print(f"\n=== started {datetime.now().isoformat(timespec='seconds')} ===")
 
+    if args.sync_config or args.sync_hotkeys:
+        added, error = config_sync.sync(include_profiles=args.sync_hotkeys)
+        if error:
+            sys.exit(f"Could not update config.json: {error}")
+        print(f"Added to config.json: {', '.join(added)}" if added
+              else "config.json already has everything shipped.")
+        return
+
     config = load_config(resolve_config_path(args.config))
+    # config.json is gitignored, so a machine set up earlier keeps an older one
+    # indefinitely. Say so rather than leaving new settings quietly inactive.
+    for line in config_sync.startup_notice():
+        print(f"  {line}")
     if args.model:
         config["model"] = args.model
         for profile in config.get("profiles", []):
@@ -655,7 +672,7 @@ def main():
             return False
 
     tray = (Tray(state, config, summary, on_device_change=change_device,
-                 updater=updater)
+                 updater=updater, on_restart=restart)
             if config.get("tray", True) else NullTray())
     if config.get("update_check", True):
         updater.start_background(config.get("update_check_on_start", True))

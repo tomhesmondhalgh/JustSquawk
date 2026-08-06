@@ -70,12 +70,13 @@ class Tray:
     """Wraps pystray. run() blocks, so call it on its own thread."""
 
     def __init__(self, state, config, profiles_summary="", on_device_change=None,
-                 updater=None):
+                 updater=None, on_restart=None):
         self.state = state
         self.config = config
         self.profiles_summary = profiles_summary
         self.on_device_change = on_device_change
         self.updater = updater
+        self.on_restart = on_restart
         self.icon = None
         self._current = None
         self._lock = threading.Lock()
@@ -260,6 +261,9 @@ class Tray:
             pystray.MenuItem("Recent", pystray.Menu(self._recent_items)),
             pystray.MenuItem("Microphone", pystray.Menu(self._device_items)),
             pystray.Menu.SEPARATOR,
+            # Hidden unless the config has fallen behind what ships.
+            pystray.MenuItem(self._config_sync_text, self._config_sync_clicked,
+                             visible=self._config_stale),
             pystray.MenuItem("Open config.json", self._open_config),
             pystray.MenuItem("Open log", self._open_log),
             pystray.Menu.SEPARATOR,
@@ -276,6 +280,41 @@ class Tray:
         else:
             self.state.paused.set()
             self.set_state("paused")
+
+    # ------------------------------------------------------------- config
+
+    def _config_stale(self, _=None):
+        """Only show the sync item when there is actually something to sync."""
+        import config_sync
+        return bool(config_sync.missing_keys()
+                    or config_sync.profiles_differ())
+
+    def _config_sync_text(self, _=None):
+        import config_sync
+        missing = len(config_sync.missing_keys())
+        if config_sync.profiles_differ():
+            return (f"Update settings & hotkeys ({missing} new)" if missing
+                    else "Update hotkeys to shipped defaults")
+        return f"Add {missing} new setting(s)"
+
+    def _config_sync_clicked(self, *_):
+        """Bring config.json up to date and restart so it takes effect.
+
+        Replaces hotkey profiles too: a stale profile list is exactly the case
+        this exists for, and the shipped ones are what the menu offers.
+        """
+        import config_sync
+
+        def work():
+            added, error = config_sync.sync(include_profiles=True)
+            if error:
+                print(f"  ! could not update config.json: {error}")
+                return
+            print(f"  config.json updated: {', '.join(added) or 'no changes'}")
+            if added and self.on_restart:
+                self.on_restart()
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _open_config(self, *_):
         self._open(ROOT / "config.json")

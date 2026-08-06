@@ -113,6 +113,38 @@ It is deliberately cautious:
 - **Your settings are untouched** — `config.json` is gitignored, so an update never
   overwrites your vocabulary, hotkeys or microphone choice.
 
+### Settings don't travel — and that's a trade-off, not an oversight
+
+`config.json` is gitignored so nobody's vocabulary or hotkeys travel with the repo, and
+so an update can never overwrite them. The cost is that **settings added later never
+reach a machine that already has a config**: `setup.ps1` writes it once and then leaves
+it alone, and pulling brings new code but not new settings.
+
+This produces a confusing symptom. Anything with a fallback in the code keeps working —
+the parrot appears on a fresh machine because `overlay.py` defaults to it. Anything that
+lives *only* in config, hotkey profiles above all, silently doesn't. So a second machine
+can show the newest cosmetic change while its hotkeys are months out of date.
+
+The app now says so at startup and offers to fix it:
+
+```
+config.json is missing 7 newer setting(s): sound, guard_focus, overlay_follow_focus…
+hotkeys differ from the shipped defaults - yours: right_ctrl, scroll_lock (tap)
+                                        shipped: right_ctrl, left_ctrl+left_win (tap), right_alt
+```
+
+A tray item appears — **Add N new setting(s)**, or **Update settings & hotkeys** — which
+merges and restarts. It only ever *adds* missing keys; values you've set are untouched,
+so your vocabulary survives. Hotkey profiles are the exception: they're replaced, since a
+stale profile list is exactly the problem being solved.
+
+From a terminal instead:
+
+```powershell
+.\.venv\Scripts\python.exe flow.py --sync-config    # add missing settings
+.\.venv\Scripts\python.exe flow.py --sync-hotkeys   # also reset hotkeys
+```
+
 Set `"update_check": false` to disable, or `"update_check_minutes"` to change the interval.
 Needs `git` on PATH and a remote configured; without either, the menu says so and does
 nothing.
