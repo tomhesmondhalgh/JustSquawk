@@ -15,6 +15,9 @@ dictation_log.jsonl
 # Console output, including anything a crash printed
 flow.log
 
+# Left by an update for the process that replaces it, and deleted on read
+.update_stamp
+
 # Benchmark output, specific to one machine
 results.json
 results.md

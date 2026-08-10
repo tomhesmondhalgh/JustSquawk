@@ -182,6 +182,40 @@ class Tray:
     def _install_label(self, _=None):
         return self.updater.install_label() if self.updater else ""
 
+    def _auto_update_on(self, _=None):
+        return self.updater is not None and self.updater.auto_install
+
+    def _toggle_auto_update(self, *_):
+        if self.updater is None:
+            return
+        self.updater.auto_install = not self.updater.auto_install
+        self.config["auto_update"] = self.updater.auto_install
+        save_setting("auto_update", self.updater.auto_install)
+        print(f"  automatic updates: "
+              f"{'on' if self.updater.auto_install else 'off'}")
+        self._refresh()
+
+    def _stuck(self, _=None):
+        """Only offered once updating has actually failed. Shown unprompted it
+        would be an invitation to discard your own work for no reason."""
+        return self.updater is not None and self.updater.stuck
+
+    def _reset_clicked(self, *_):
+        if self.updater is None:
+            return
+
+        def work():
+            self._refresh()
+            ok, message = self.updater.recover()
+            print(f"  update: {message}")
+            self.notify(message, "Reset" if ok else "Reset failed")
+            self._refresh()
+            if ok and self.on_restart:
+                time.sleep(1.5)
+                self.on_restart()
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _refresh(self):
         try:
             if self.icon is not None:
@@ -387,9 +421,15 @@ class Tray:
             # Status is a label, not a button: one item that means "check"
             # sometimes and "install" other times is impossible to predict.
             pystray.MenuItem(self._update_status, None, enabled=False),
+            pystray.MenuItem("Update automatically", self._toggle_auto_update,
+                             checked=self._auto_update_on),
             pystray.MenuItem("Check for updates now", self._check_clicked),
             pystray.MenuItem(self._install_label, self._install_clicked,
                              visible=self._install_visible),
+            # The way out of a copy that cannot fast-forward. Hidden until that
+            # has actually happened.
+            pystray.MenuItem("Reset to the GitHub version", self._reset_clicked,
+                             visible=self._stuck),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", self._quit),
         )

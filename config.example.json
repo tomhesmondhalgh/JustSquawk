@@ -63,10 +63,12 @@
   "_comment_tray_icon": "Which glyph sits in the notification area: \"microphone\" (tinted by state) or \"parrot\" (the emoji, with a state dot in the corner, since a colour emoji cannot be tinted). Switchable from the tray menu.",
   "tray_icon": "microphone",
 
-  "_comment_updates": "Checks whether GitHub has newer commits and shows it in the tray menu; clicking pulls them and restarts. Only ever fast-forwards, and refuses if you have uncommitted local changes. Nothing is ever applied without you clicking. Needs git and a remote - useful when running this on more than one machine.",
+  "_comment_updates": "Checks whether GitHub has newer commits, and by default installs them and restarts on its own. Only ever fast-forwards, and only while nothing is happening: not recording, not transcribing, and auto_update_idle_minutes since your last utterance. Set auto_update to false to be asked first and install from the tray menu instead. update_check false switches the whole thing off. Needs git and a clone - a folder copied or downloaded as a ZIP cannot update itself.",
   "update_check": true,
   "update_check_on_start": true,
   "update_check_minutes": 60,
+  "auto_update": true,
+  "auto_update_idle_minutes": 5,
 
   "_comment_fillers": "Removed from output. Keep to genuine noise words - anything that could be meaningful in context will be stripped wherever it appears.",
   "fillers": ["um", "uh", "erm", "umm", "uhh", "mmm"],

@@ -49,6 +49,9 @@ class AppState:
         self.paused = threading.Event()
         self.status = "Starting"
         self.recorder = None  # set once the dictation loop has built one
+        # When something last happened, so an automatic update can wait for a
+        # genuine lull rather than restarting between two sentences.
+        self.last_activity = time.monotonic()
         self._on_shutdown = []
 
     def on_shutdown(self, callback):
@@ -446,6 +449,7 @@ def dictation_loop(config, args, overlay, state, tray):
             time.sleep(POLL_SECONDS)
             continue
         binding, backend, vks = triggered, triggered.backend, triggered.vks
+        state.last_activity = time.monotonic()
 
         # Remember where the text is meant to go before anything can steal focus.
         target = win_input.foreground_window()
@@ -570,6 +574,7 @@ def dictation_loop(config, args, overlay, state, tray):
         else:
             overlay.show("error", label="Paste failed", hide_after=2.5)
         state.status = "Ready"
+        state.last_activity = time.monotonic()
         tray.set_state("idle")
         # Re-baseline every binding: the keys pressed during this utterance must
         # not read as a fresh trigger on the next pass.
@@ -653,10 +658,25 @@ def main():
             print("    start it again from the Start menu shortcut")
         state.request_shutdown()
 
+    quiet_seconds = config.get("auto_update_idle_minutes", 5) * 60
+
+    def idle_for_update():
+        """Is now a moment when a ten-second restart would go unnoticed?
+
+        Requires both that nothing is in flight and that nothing has been for a
+        few minutes: between two sentences the status reads Ready, and that is
+        the worst possible time to disappear.
+        """
+        if state.shutdown.is_set() or state.status != "Ready":
+            return False
+        return time.monotonic() - state.last_activity >= quiet_seconds
+
     # notify is wired after the tray exists; until then messages go to flow.log.
     updater = updates.Updater(
         on_restart=restart,
         interval_minutes=config.get("update_check_minutes", 60),
+        auto_install=config.get("auto_update", True),
+        is_idle=idle_for_update,
     )
 
     def change_device(index):

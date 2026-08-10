@@ -85,7 +85,8 @@ idle, red recording, amber transcribing, dark grey paused. Right-click for:
 | **Microphone** | Switch input device without editing config or restarting |
 | **Icon** | Microphone or parrot in the notification area |
 | **Open config.json** / **Open log** | |
-| **Up to date** / **Update available — N commits** | Click to check, or to pull and restart |
+| **Update automatically** | Install new commits by itself, once you've stopped dictating |
+| **Check for updates now** / **Install N commits** | |
 | **Quit** | |
 
 **Recent** is the recovery route when a paste goes somewhere unexpected — the text is
@@ -102,36 +103,64 @@ straight out of the only part that has to be recognisable.
 survives a restart. Duplicate entries are collapsed: the same physical mic appears under
 MME, DirectSound and WASAPI, which would otherwise be three identical lines.
 
-## Updating from the tray
+## Updating
 
-Running this on two machines means changes made on one need to reach the other. The tray
-shows three things:
+Running this on two machines — or sharing it with people who won't be reading the source
+— means changes made in one place have to reach everywhere else. **By default it updates
+itself.** It checks hourly, and when there are new commits it installs them and restarts
+without being asked.
+
+The one condition is timing. Restarting costs about ten seconds of model loading, which is
+invisible between sessions and infuriating mid-sentence, so it waits for a real lull:
+nothing recording, nothing transcribing, and five minutes since your last utterance. In
+practice it lands while you're in a meeting or at lunch, and the only trace is a
+notification saying what's now running.
 
 ```
-Updates: 2 new commits (4 min ago)     <- a label, not a button
+Updates: 2 new commits, installing when idle
+Update automatically                          [x]
 Check for updates now
-Install 2 commits and restart          <- only appears when there is something to install
+Install 2 commits and restart                 <- still there if you'd rather not wait
 ```
 
-The status line always says when it last checked, so "up to date" can be trusted or
-distrusted on its own evidence. **Install** appears only when there are commits waiting;
-clicking it pulls, reinstalls dependencies if `requirements.txt` changed, and restarts.
+Untick **Update automatically** to go back to being asked. The setting is saved, so it
+survives a restart. The status line always says when it last checked, so "up to date" can
+be trusted or distrusted on its own evidence.
 
-Every outcome raises a **Windows notification** — updated, nothing to do, network
-failure, or refused because of local changes. That matters more than it sounds: under
-`pythonw.exe` there is no console, so without notifications a failed update and a
-successful one look identical.
+Every outcome raises a **Windows notification** — including one on the next launch
+confirming which commit is now running, sent by the new process rather than the one that
+is about to disappear. Under `pythonw.exe` there is no console, so without notifications a
+failed update and a successful one look identical.
 
-It is deliberately cautious:
+What it still won't do:
 
 - **Fast-forward only.** If the histories have diverged it stops rather than making a
   merge commit you didn't ask for.
-- **Refuses over uncommitted work.** Local modifications mean it declines and tells you
-  how many, rather than risking your changes.
-- **Never automatic.** The background check only reads. Nothing is applied without a click,
-  because pulling and restarting runs code you haven't read on that machine.
-- **Your settings are untouched** — `config.json` is gitignored, so an update never
+- **Never overwrite your edits.** It compares the incoming files against the ones you've
+  modified and refuses only when they actually overlap — an edit to something the update
+  doesn't touch goes through, exactly as `git pull` would.
+- **Give up rather than nag.** One failed automatic install switches automatic updating
+  off. Otherwise a stuck copy would raise the same notification every minute forever.
+- **Your settings are untouched.** `config.json` is gitignored, so an update never
   overwrites your vocabulary, hotkeys or microphone choice.
+
+### When a copy gets stuck
+
+Two things stop a fast-forward: an edit to a file the update wants to change, and local
+commits that were never pushed. Both are normally fixed in a terminal — which for most
+people sharing this means their copy simply stops updating, permanently and silently.
+
+So a **Reset to the GitHub version** item appears in the tray once updating has actually
+failed, and only then. It discards whatever is in the way and matches GitHub exactly.
+
+It is less drastic than it sounds: local changes are `git stash`ed first, so they're still
+in `git stash list` afterwards and a wrong click is recoverable. `config.json` is
+gitignored and is touched by neither the stash nor the reset, so your own settings survive
+regardless.
+
+A folder that was **downloaded as a ZIP rather than cloned** has no `.git` at all and can
+never update itself. It now says exactly that, instead of "no remote set up" — which reads
+like a setting you could change.
 
 ### Settings don't travel — and that's a trade-off, not an oversight
 
@@ -165,8 +194,14 @@ From a terminal instead:
 .\.venv\Scripts\python.exe flow.py --sync-hotkeys   # also reset hotkeys
 ```
 
-Set `"update_check": false` to disable, or `"update_check_minutes"` to change the interval.
-Needs `git` on PATH and a remote configured; without either, the menu says so and does
+| Setting | |
+|---|---|
+| `update_check` | `false` switches the whole thing off, checking included |
+| `auto_update` | `false` to be asked rather than updated. Also the tray tick |
+| `auto_update_idle_minutes` | How long a lull has to be before it restarts. Default 5 |
+| `update_check_minutes` | How often it looks. Default 60 |
+
+Needs `git` on PATH and a clone with a remote; without either, the menu says so and does
 nothing.
 
 The restart relaunches via `sys.executable`, which is the venv's `pythonw` even though a
