@@ -84,6 +84,7 @@ idle, red recording, amber transcribing, dark grey paused. Right-click for:
 | **Recent** | Last five transcripts — click one to copy it back to the clipboard |
 | **Microphone** | Switch input device without editing config or restarting |
 | **Icon** | Microphone or parrot in the notification area |
+| **Corrections** | Everything it has learned — click one to forget it |
 | **Open config.json** / **Open log** | |
 | **Update automatically** | Install new commits by itself, once you've stopped dictating |
 | **Check for updates now** / **Install N commits** | |
@@ -102,6 +103,91 @@ straight out of the only part that has to be recognisable.
 **Microphone** writes your choice to `config.json` and switches the live recorder, so it
 survives a restart. Duplicate entries are collapsed: the same physical mic appears under
 MME, DirectSound and WASAPI, which would otherwise be three identical lines.
+
+## Teaching it words it gets wrong
+
+Some words come out mangled every time — an unusual surname, a project code, an
+acronym. Whisper can be biased towards spellings before it decodes; **Parakeet cannot**,
+because a TDT decoder has no prompt to bias. So the fix has to work on the output, and it
+has to work without a rule for "it" turning every sentence you dictate into nonsense.
+
+**Select the wrong words, press Ctrl+Alt.** A prompt asks what it should have said. Type
+it, press Enter, and the correction is pasted over the text you selected.
+
+That one gesture teaches two things:
+
+- **An exact rule** for the mistake you actually saw — `hezmond hall` → `Hesmondhalgh`.
+  Deterministic, and the only thing that can fix a mangling too far from the real word to
+  sound like it.
+- **A listed term.** The correct spelling joins a list, and anything that *sounds* like it
+  is corrected too — so the next mangling is caught without having been seen first.
+
+### The guard
+
+The second mechanism is where the danger is, and it's worth being precise about why. The
+failure mode isn't replacement — it's replacing a token that had a perfectly good reading.
+So:
+
+> **Nothing that appears in an English dictionary is ever changed.**
+
+"hezmond" isn't a word, so it can be corrected. "it" is, so no rule and no phonetic match
+can ever touch it — the app refuses to even learn a rule whose left-hand side is ordinary
+English. A bundled 370,000-word list is what "English" means here, with an -ise/-our
+fallback so British spellings aren't treated as mistakes. On top of that, a run of words
+must contain at least one non-dictionary token, must not itself be a word, and must clear
+a similarity threshold.
+
+### Checking before you trust it
+
+```powershell
+.\.venv\Scripts\python.exe dryrun.py --term Hesmondhalgh
+.\.venv\Scripts\python.exe dryrun.py --term Hesmondhalgh --sweep
+```
+
+`dryrun.py` replays your recorded dictation through the corrections and prints every
+change it *would* have made, in the sentence it appears in. Nothing is written. `--sweep`
+counts changes across a range of thresholds, so you can see where it starts reaching for
+things it should leave alone.
+
+**This is not decoration — it caught four real false positives.** On the first run over
+5,794 recorded words, `"but I"` was rewritten to `"BIT"` three times and `"bit. I"` once.
+Three separate holes, none of which would have been obvious from reading the code:
+
+- `"i"` wasn't in the word list (single letters had been filtered out when it was built),
+  so `I` counted as non-English and unlocked the guard.
+- A phrase was allowed to span a full stop, making "bit. I" a single candidate.
+- `BIT` came from `vocabulary`, which bypassed the check `learn()` applies. Its lowercase
+  *is* an ordinary word, so it matched "but I" perfectly.
+
+After fixing all three it makes **zero changes at 0.82 and above**, with the four
+false positives reappearing only at 0.80 and below — so the 0.9 default has real margin
+rather than assumed margin.
+
+An entry like `BIT` or `nudge` is now used as a Whisper hotword but never matched by
+sound, because anything that sounds like an ordinary word probably *is* that word. The
+app says at startup which of your vocabulary entries fall into that category.
+
+### What it can still get wrong
+
+A real name that genuinely sounds like a listed term. "Hammond Hall" scores 0.92 against
+"Hesmondhalgh" — one consonant apart — so a threshold low enough to catch mishearings is
+also low enough to catch that. There's no clever fix; the answer is that every change is
+printed to the log, and the rule that caused it can be deleted from the tray in one click.
+
+| Setting | |
+|---|---|
+| `corrections` | `false` disables the whole thing |
+| `flag_hotkey` | Default `left_ctrl+left_alt`. Requires *only* that chord, so Ctrl+Alt+letter shortcuts don't trigger it |
+| `correction_threshold` | How alike something must sound, 0–1. Default 0.9 |
+| `flag_replaces_text` | Also paste the correction over what you selected |
+
+Learned corrections live in `corrections.json`, which is gitignored — what your dictation
+gets wrong is as personal as your vocabulary list. The `vocabulary` setting feeds the same
+sound-alike pool, so words already listed there don't need flagging.
+
+Flagging reads the selection by borrowing the clipboard (Ctrl+C, then restore) because
+Windows offers no other way to see another application's selection. It needs the overlay
+switched on, since that's where the prompt is drawn.
 
 ## Updating
 
@@ -642,10 +728,13 @@ flow.py             the app
 config.json         hotkeys, backends, vocabulary, replacements, overlay, tray
 config.test.json    diagnostic config with pasting disabled
 backends.py         Whisper / Parakeet / Moonshine behind one interface
-win_input.py        keyboard polling, clipboard, synthetic Ctrl+V (ctypes only)
-overlay.py          the status lozenge (tkinter; run directly for a demo)
+win_input.py        keyboard polling, clipboard, synthetic Ctrl+V/Ctrl+C (ctypes only)
+overlay.py          the status lozenge and the correction prompt (tkinter)
 tray.py             notification-area icon and menu
 cleanup.py          filler stripping, replacements, capitalisation
+corrections.py      learned rules, sound-alike matching, the dictionary guard
+words_en.txt.gz     370k English words — what the guard protects
+dryrun.py           what corrections would have done to dictation already recorded
 sounds.py           generated start and stop tones
 updates.py          check GitHub for newer commits, pull and restart
 install_startup.py  add or remove the login shortcut

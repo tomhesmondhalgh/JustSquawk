@@ -23,6 +23,7 @@ import ctypes.wintypes as wintypes
 import io
 import math
 import queue
+import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
@@ -162,6 +163,7 @@ class Overlay:
         self.emoji_char = config.get("overlay_emoji", "\U0001F99C")
 
         self.queue = queue.Queue()
+        self.asks = queue.Queue()  # dialog requests from the dictation thread
         self.level = 0.0          # written by the audio thread, read by Tk
         self._smoothed = 0.0
         self.state = None
@@ -245,6 +247,101 @@ class Overlay:
         if self.enabled:
             self.queue.put((None, None, None))
 
+    def ask(self, question, subject, initial="", timeout=120):
+        """Ask for one line of text. Blocks the caller until answered or closed.
+
+        Called from the dictation thread, but every Tk call has to happen on the
+        thread that owns the interpreter, so the request is queued and the answer
+        comes back through an Event.
+
+        Returns the string, or None if cancelled, closed or timed out.
+        """
+        if not self.enabled:
+            return None
+        answered = threading.Event()
+        box = {}
+
+        def deliver(value):
+            box["value"] = value
+            answered.set()
+
+        self.asks.put((question, subject, initial, deliver))
+        if not answered.wait(timeout):
+            return None
+        return box.get("value")
+
+    def _open_dialog(self, question, subject, initial, deliver):
+        """A small focusable window. Deliberately not the lozenge, which is
+        WS_EX_NOACTIVATE and so could never receive a keystroke."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("JustSquawk")
+        dialog.configure(bg=BACKGROUND)
+        dialog.resizable(False, False)
+        dialog.attributes("-topmost", True)
+
+        wrap = 420
+        tk.Label(dialog, text=question, bg=BACKGROUND, fg=TEXT,
+                 font=("Segoe UI", 10, "bold"), wraplength=wrap,
+                 justify="left").pack(anchor="w", padx=16, pady=(16, 4))
+        tk.Label(dialog, text=f"heard: “{subject}”", bg=BACKGROUND, fg=MUTED,
+                 font=("Segoe UI", 9), wraplength=wrap,
+                 justify="left").pack(anchor="w", padx=16, pady=(0, 10))
+
+        entry = tk.Entry(dialog, width=48, font=("Segoe UI", 11),
+                         bg="#2c2c2e", fg=TEXT, insertbackground=TEXT,
+                         relief="flat", highlightthickness=1,
+                         highlightbackground="#3a3a3c", highlightcolor="#0a84ff")
+        entry.insert(0, initial)
+        entry.pack(fill="x", padx=16)
+        entry.select_range(0, "end")
+
+        buttons = tk.Frame(dialog, bg=BACKGROUND)
+        buttons.pack(fill="x", padx=16, pady=14)
+
+        done = {"sent": False}
+
+        def finish(value):
+            # Closing and clicking Cancel can both fire; the waiting thread must
+            # be released exactly once.
+            if done["sent"]:
+                return
+            done["sent"] = True
+            deliver(value)
+            try:
+                dialog.destroy()
+            except tk.TclError:
+                pass
+
+        tk.Button(buttons, text="Cancel", command=lambda: finish(None),
+                  bg="#2c2c2e", fg=TEXT, relief="flat", padx=14, pady=4,
+                  activebackground="#3a3a3c", activeforeground=TEXT,
+                  ).pack(side="right")
+        tk.Button(buttons, text="Learn", command=lambda: finish(entry.get()),
+                  bg="#0a84ff", fg="#ffffff", relief="flat", padx=14, pady=4,
+                  activebackground="#0a84ff", activeforeground="#ffffff",
+                  ).pack(side="right", padx=(0, 8))
+
+        dialog.bind("<Return>", lambda _: finish(entry.get()))
+        dialog.bind("<Escape>", lambda _: finish(None))
+        dialog.protocol("WM_DELETE_WINDOW", lambda: finish(None))
+
+        # Centre on the active monitor rather than the primary one.
+        dialog.update_idletasks()
+        area = active_work_area()
+        width, height = dialog.winfo_width(), dialog.winfo_height()
+        if area:
+            left, top, right, bottom = area
+            x = left + (right - left - width) // 2
+            y = top + (bottom - top - height) // 3
+        else:
+            x = (dialog.winfo_screenwidth() - width) // 2
+            y = (dialog.winfo_screenheight() - height) // 3
+        dialog.geometry(f"+{x}+{y}")
+
+        dialog.lift()
+        dialog.focus_force()
+        entry.focus_set()
+
     def run(self):
         """Blocks. Must be called on the main thread."""
         self.root.mainloop()
@@ -267,6 +364,12 @@ class Overlay:
                 self.state = state
                 self._label_override = label
                 self._hide_at = (time.monotonic() + hide_after) if hide_after else None
+        except queue.Empty:
+            pass
+
+        try:
+            while True:
+                self._open_dialog(*self.asks.get_nowait())
         except queue.Empty:
             pass
 
@@ -371,6 +474,12 @@ class NullOverlay:
 
     def hide(self):
         pass
+
+    def ask(self, *a, **k):
+        """No Tk loop without the overlay, so there is nowhere to draw a prompt."""
+        print("  ! flagging a correction needs the overlay "
+              "(\"overlay\": true in config.json)")
+        return None
 
     def run(self):
         pass

@@ -30,6 +30,7 @@ INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
 VK_CONTROL = 0x11
 VK_V = 0x56
+VK_C = 0x43
 
 # Keys worth using as a push-to-talk trigger: ones that do nothing on their own.
 VK_CODES = {
@@ -92,6 +93,33 @@ def is_key_down(vk):
 def are_keys_down(vks):
     """True only while every key in the combination is held."""
     return all(is_key_down(vk) for vk in vks)
+
+
+# GetAsyncKeyState reports these whenever either side is down, so a left_ctrl
+# binding also lights VK_CONTROL. Ignoring them is not a loophole: the specific
+# left/right code is checked separately.
+_AGGREGATE_MODIFIERS = frozenset({0x10, 0x11, 0x12})  # SHIFT, CONTROL, ALT
+
+
+def only_keys_down(vks, settle=0.12):
+    """True if this combination is held and nothing else is.
+
+    are_keys_down means "at least these", which is right for push-to-talk but
+    wrong for a chord like Ctrl+Alt: every Ctrl+Alt+letter shortcut in every
+    application would match it. This is the strict version.
+
+    The pause matters. Pressing Ctrl+Alt+T means holding two modifiers a few
+    milliseconds before the letter arrives, so an immediate check sees a bare
+    Ctrl+Alt and fires. Waiting lets the rest of the shortcut land first.
+    """
+    time.sleep(settle)
+    if not are_keys_down(vks):
+        return False
+    allowed = set(vks) | _AGGREGATE_MODIFIERS
+    # From 0x08 so mouse buttons are ignored - clicking to select the text you
+    # are about to flag should not count against you.
+    return not any(vk not in allowed and is_key_down(vk)
+                   for vk in range(0x08, 0xFF))
 
 
 # --------------------------------------------------------------------------
@@ -303,15 +331,58 @@ def _key_event(vk, up):
 
 def send_paste():
     """Send Ctrl+V to the focused window. Returns True if all events went through."""
-    events = [
+    return _send([
         _key_event(VK_CONTROL, up=False),
         _key_event(VK_V, up=False),
         _key_event(VK_V, up=True),
         _key_event(VK_CONTROL, up=True),
-    ]
+    ])
+
+
+def _send(events):
     array = (INPUT * len(events))(*events)
-    sent = user32.SendInput(len(events), array, ctypes.sizeof(INPUT))
-    return sent == len(events)
+    return user32.SendInput(len(events), array, ctypes.sizeof(INPUT)) == len(events)
+
+
+def read_selection(settle=0.12):
+    """Whatever is selected in the focused window, via Ctrl+C. None if nothing.
+
+    There is no way to read another application's selection directly - the
+    clipboard is the only channel Windows offers - so this borrows it and puts
+    it back. Every format is saved, not just text, because someone flagging a
+    mistranscription may well have an image on the clipboard.
+
+    The delay is unavoidable: the target app handles Ctrl+C asynchronously, and
+    reading too soon returns whatever was on the clipboard beforehand. To tell a
+    successful empty copy from a slow one, the clipboard is emptied first, so
+    anything present afterwards must have come from the application.
+    """
+    saved = snapshot_clipboard()
+    try:
+        if _open_clipboard():
+            try:
+                user32.EmptyClipboard()
+            finally:
+                user32.CloseClipboard()
+
+        if not _send([
+            _key_event(VK_CONTROL, up=False),
+            _key_event(VK_C, up=False),
+            _key_event(VK_C, up=True),
+            _key_event(VK_CONTROL, up=True),
+        ]):
+            return None
+
+        deadline = time.monotonic() + settle
+        text = None
+        while time.monotonic() < deadline:
+            time.sleep(0.02)
+            text = get_clipboard_text()
+            if text:
+                break
+        return text or None
+    finally:
+        restore_clipboard(saved)
 
 
 def foreground_window():

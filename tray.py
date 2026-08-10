@@ -315,6 +315,45 @@ class Tray:
             items.append(pystray.MenuItem(label.replace("\n", " "), copier(text)))
         return tuple(items)
 
+    # --------------------------------------------------------- corrections
+
+    def _correction_items(self):
+        """Everything it has learned, each click deleting one.
+
+        This is how an over-correction gets fixed: the rule that did it is named
+        here, and removing it is one click rather than an edit to a JSON file.
+        """
+        import pystray
+
+        store = getattr(self.state, "corrections", None)
+        if store is None:
+            return (pystray.MenuItem("Not loaded yet", None, enabled=False),)
+        if not store.rules:
+            return (pystray.MenuItem(
+                "Nothing learned yet - select a mistake and press the flag key",
+                None, enabled=False),)
+
+        def forget(wrong):
+            def action(*_):
+                if store.forget(wrong):
+                    print(f"  forgot correction: {wrong}")
+            return action
+
+        items = []
+        for wrong, right in sorted(store.rules.items()):
+            label = f"{wrong} → {right}"
+            if len(label) > 52:
+                label = label[:51] + "…"
+            items.append(pystray.MenuItem(label, forget(wrong)))
+        items.append(pystray.Menu.SEPARATOR)
+        items.append(pystray.MenuItem("Click one to forget it", None,
+                                      enabled=False))
+        return tuple(items)
+
+    def _has_corrections(self, _=None):
+        store = getattr(self.state, "corrections", None)
+        return bool(store is not None and (store.rules or store.terms))
+
     # ------------------------------------------------------------- devices
 
     def _device_items(self):
@@ -411,6 +450,9 @@ class Tray:
             pystray.MenuItem("Recent", pystray.Menu(self._recent_items)),
             pystray.MenuItem("Microphone", pystray.Menu(self._device_items)),
             pystray.MenuItem("Icon", pystray.Menu(self._icon_items)),
+            pystray.MenuItem("Corrections",
+                             pystray.Menu(self._correction_items),
+                             visible=self._has_corrections),
             pystray.Menu.SEPARATOR,
             # Hidden unless the config has fallen behind what ships.
             pystray.MenuItem(self._config_sync_text, self._config_sync_clicked,

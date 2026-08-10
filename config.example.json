@@ -73,7 +73,13 @@
   "_comment_fillers": "Removed from output. Keep to genuine noise words - anything that could be meaningful in context will be stripped wherever it appears.",
   "fillers": ["um", "uh", "erm", "umm", "uhh", "mmm"],
 
-  "_comment_vocabulary": "Fed to Whisper as hotwords so it biases towards these spellings. Put colleagues' names, project names and jargon here. Has no effect on Parakeet, which has no prompt to bias - use replacements for that.",
+  "_comment_corrections": "Learned from the flag hotkey: select the wrong words on screen, press the key, type what it should have said. That records an exact rule for the mistake you saw, and adds the correct spelling to a list so other manglings of the same word are caught too. Nothing that is a word in the bundled English dictionary is ever changed, which is what stops a rule for 'it' turning every sentence into nonsense. Learned rules live in corrections.json (gitignored) and can be deleted from the tray. correction_threshold is how alike something must sound before it is changed, 0-1: lower catches more and risks more. Run dryrun.py to see what any threshold would have done to dictation you have already recorded. flag_replaces_text also pastes the correction over the text you selected.",
+  "corrections": true,
+  "correction_threshold": 0.9,
+  "flag_hotkey": "left_ctrl+left_alt",
+  "flag_replaces_text": true,
+
+  "_comment_vocabulary": "Fed to Whisper as hotwords so it biases towards these spellings, and matched by sound for every backend. Put colleagues' names, project names and jargon here. Whisper is the only backend that can be biased before decoding; for Parakeet these work through the sound-alike correction above.",
   "vocabulary": [],
 
   "_comment_replacements": "Applied after transcription, case-insensitive, whole words only. Add only mappings that are always safe: a rule turning 'it' into 'IT' would wreck every other sentence you dictate.",

@@ -5,6 +5,7 @@ which during development is your editor. That one needs a human.
 """
 
 import ctypes
+import shutil
 import sys
 import wave
 from pathlib import Path
@@ -18,6 +19,14 @@ from flow import load_config, resolve_profiles
 
 ROOT = Path(__file__).parent
 passed, failed = [], []
+
+# This suite deliberately prints accented and non-Latin characters - proving the
+# clipboard preserves them is one of the tests. A cp1252 console raises on them,
+# which turned a passing test into a traceback.
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except (AttributeError, ValueError):
+    pass
 
 
 def check(name, condition, detail=""):
@@ -59,6 +68,88 @@ check("whitespace tidied", out == "Hello there, world ", repr(out))
 
 check("empty input stays empty", cleanup.clean("", fillers=["um"]) == "")
 check("filler-only input collapses", cleanup.clean("um uh", fillers=["um", "uh"]) == "")
+
+print("\n--- flag hotkey exclusivity ---")
+# Nothing is held while this runs, so the strict check must reject a chord it
+# would otherwise report as pressed. Proves the extra-key test does something.
+check("a chord that isn't held is rejected",
+      not win_input.only_keys_down(win_input.resolve_hotkey("left_ctrl+left_alt"),
+                                   settle=0.0))
+check("an empty combination with keys down is still strict",
+      isinstance(win_input.only_keys_down((), settle=0.0), bool))
+
+print("\n--- corrections: the dictionary guard ---")
+import corrections as corrections_module
+
+check("real words are protected", corrections_module.is_english("it"))
+check("British spellings are protected",
+      corrections_module.is_english("randomisation"))
+check("plurals of real words are protected",
+      corrections_module.is_english("nudges"))
+check("a mangled name is not protected",
+      not corrections_module.is_english("hezmond"))
+
+print("\n--- corrections: sound-alike matching ---")
+# A temp file, not a path in the repo: learn() saves, so a store pointed at the
+# project folder leaves state behind and the next run tests the leftovers.
+import tempfile
+
+_scratch = Path(tempfile.mkdtemp()) / "corrections.json"
+store = corrections_module.Corrections(path=_scratch,
+                                       extra_terms=["Hesmondhalgh"])
+out, changes = store.apply("Can you ask hezmond hall about the report")
+check("a mangled name is corrected", "Hesmondhalgh" in out, repr(out))
+check("only the name changed", out == "Can you ask Hesmondhalgh about the report",
+      repr(out))
+
+# The failure this whole design exists to prevent.
+out, changes = store.apply("It is what it is, and that is it")
+check("a sentence of real words is untouched",
+      out == "It is what it is, and that is it" and not changes, repr(out))
+
+print("\n--- corrections: regressions found by dryrun.py on real dictation ---")
+# Every one of these rewrote a real utterance before it was fixed.
+check("a single letter counts as English", corrections_module.is_english("I"))
+check("an acronym that sounds like a word is hotwords-only",
+      not corrections_module.worth_matching("BIT"))
+check("a genuinely unusual acronym still matches",
+      corrections_module.worth_matching("DfE"))
+
+bit = corrections_module.Corrections(path=_scratch, extra_terms=["BIT"])
+check("'BIT' is kept out of the sound-alike pool", bit.terms == [], bit.terms)
+check("and is reported rather than dropped silently", bit.skipped == ["BIT"])
+out, _ = bit.apply("I think there's quite a bit. I might have started that")
+check("'but I' / 'bit. I' are no longer rewritten",
+      out == "I think there's quite a bit. I might have started that", repr(out))
+
+spanning = corrections_module.Corrections(path=_scratch, extra_terms=["Hesmondhalgh"])
+out, _ = spanning.apply("that was the hezmond. Hall was next")
+check("a phrase cannot straddle a full stop",
+      out == "that was the hezmond. Hall was next", repr(out))
+
+out, changes = spanning.apply("ask hz about it")
+check("a two-letter fragment cannot unlock a correction",
+      out == "ask hz about it" and not changes, repr(out))
+
+store_it = corrections_module.Corrections(path=_scratch, extra_terms=["IT"])
+out, _ = store_it.apply("it is important that it works")
+check("listing 'IT' cannot rewrite the word 'it'",
+      out == "it is important that it works", repr(out))
+
+ok, message = store_it.learn("nudge", "nudged")
+check("a rule over a real word is refused", not ok, message)
+ok, message = store_it.learn("it", "IT")
+check("a rule that only changes case is refused", not ok, message)
+ok, message = store_it.learn("hezmond hall", "Hesmondhalgh")
+check("a rule over a mangled name is accepted", ok, message)
+check("the correct spelling was listed too",
+      "Hesmondhalgh" in store_it.terms)
+out, _ = store_it.apply("ask hezmond hall")
+check("the learned rule fires", out == "ask Hesmondhalgh", repr(out))
+check("forgetting removes rule and term",
+      store_it.forget("hezmond hall") and not store_it.rules
+      and "Hesmondhalgh" not in store_it.terms)
+shutil.rmtree(_scratch.parent, ignore_errors=True)
 
 print("\n--- clipboard round trip ---")
 if not win_input.user32.IsClipboardFormatAvailable(win_input.CF_UNICODETEXT):

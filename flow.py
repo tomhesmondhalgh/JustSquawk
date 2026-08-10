@@ -28,6 +28,7 @@ import sounddevice as sd
 import backends as backends_module
 import cleanup
 import config_sync
+import corrections as corrections_module
 import sounds
 import updates
 import win_input
@@ -49,6 +50,7 @@ class AppState:
         self.paused = threading.Event()
         self.status = "Starting"
         self.recorder = None  # set once the dictation loop has built one
+        self.corrections = None  # the learned-corrections store, once loaded
         # When something last happened, so an automatic update can wait for a
         # genuine lull rather than restarting between two sentences.
         self.last_activity = time.monotonic()
@@ -252,6 +254,46 @@ class Binding:
         return edge
 
 
+def flag_correction(config, overlay, store, state):
+    """Learn from a mistake the user has just selected on screen.
+
+    The gesture is: select the wrong words, press the key. Windows will not let
+    us add an item to another application's right-click menu, so a hotkey is as
+    close as the idea gets.
+
+    Returns a short line for the overlay.
+    """
+    # Where the corrected text would go back. Captured before the prompt opens,
+    # because the prompt takes focus and deliver() checks it has not moved.
+    target = win_input.foreground_window()
+    heard = win_input.read_selection()
+    if not heard:
+        return "Select the wrong words first"
+    heard = " ".join(heard.split())
+    if len(heard) > 120:
+        return "Select just the mistake"
+
+    answer = overlay.ask("What should it have said?", heard, initial=heard)
+    if answer is None:
+        return None  # cancelled: say nothing
+    answer = " ".join(answer.split())
+
+    ok, message = store.learn(heard, answer)
+    print(f"  flag: {message}")
+    if not ok:
+        return "Not learned - see log"
+
+    # Having been told the right answer, put it where the wrong one was. The
+    # focus guard applies as usual, so if the prompt left focus somewhere else
+    # the text lands on the clipboard instead of in the wrong window.
+    if config.get("flag_replaces_text", True):
+        outcome = deliver(answer, config, target)
+        if outcome == "clipboard":
+            return "Learned · on clipboard"
+    state.last_activity = time.monotonic()
+    return f"Learned · {answer[:24]}"
+
+
 def resolve_profiles(config):
     """Turn config into [Binding], loading each backend.
 
@@ -431,6 +473,36 @@ def dictation_loop(config, args, overlay, state, tray):
     state.status = "Ready"
     tray.set_state("idle", f"JustSquawk - hold {keys}")
 
+    # Learned corrections. The config vocabulary joins the same pool, so words
+    # already listed there are matched without having to be flagged again.
+    store = corrections_module.Corrections(
+        extra_terms=config.get("vocabulary", []),
+        threshold=config.get("correction_threshold", corrections_module.THRESHOLD),
+    )
+    state.corrections = store
+    correcting = config.get("corrections", True)
+    if correcting and (store.rules or store.terms):
+        print(f"Corrections: {len(store.rules)} rule(s), {len(store.terms)} term(s).")
+    if correcting and store.skipped:
+        # Not a failure, but it would be baffling to list a word and find it
+        # never matched. Ordinary English cannot be matched by sound, because
+        # anything that sounds like it is probably just that word.
+        count = len(store.skipped)
+        print(f"  {count} vocabulary {'entry is' if count == 1 else 'entries are'} "
+              f"ordinary English, so {'it biases' if count == 1 else 'they bias'} "
+              f"Whisper but {'is' if count == 1 else 'are'} not sound-matched:")
+        print(f"    {', '.join(store.skipped[:8])}"
+              f"{'...' if count > 8 else ''}")
+
+    flag = None
+    flag_key = config.get("flag_hotkey", "left_ctrl+left_alt")
+    if flag_key:
+        try:
+            flag = Binding(win_input.resolve_hotkey(flag_key), flag_key, None)
+            print(f"Flag a mistake: select it and press {flag.display}.")
+        except ValueError as exc:
+            print(f"  ! flag_hotkey: {exc}")
+
     hotwords = " ".join(config.get("vocabulary", [])) or None
     min_seconds = config.get("min_seconds", 0.3)
     max_seconds = config.get("max_seconds", 120)
@@ -442,6 +514,28 @@ def dictation_loop(config, args, overlay, state, tray):
             # Consume edges while paused, or unpausing fires a stale keypress.
             for b in bound:
                 b.was_down = b.down()
+            continue
+
+        if flag is not None and flag.pressed():
+            # Strictly this chord and nothing else, or Ctrl+Alt+anything in any
+            # application would open the prompt.
+            if not win_input.only_keys_down(flag.vks):
+                flag.was_down = flag.down()
+                continue
+            win_input.wait_for_key_release(flag.vks)  # before we synthesise Ctrl+C
+            state.status = "Flagging"
+            try:
+                note = flag_correction(config, overlay, store, state)
+            except Exception as exc:
+                print(f"  ! flag failed: {type(exc).__name__}: {exc}")
+                note = "Flag failed"
+            if note:
+                overlay.show("done", label=note, hide_after=2.5)
+            state.status = "Ready"
+            # The prompt swallowed keystrokes; none of them are a new trigger.
+            for b in bound:
+                b.was_down = b.down()
+            flag.was_down = flag.down()
             continue
 
         triggered = next((b for b in bound if b.pressed()), None)
@@ -534,6 +628,14 @@ def dictation_loop(config, args, overlay, state, tray):
         )
         print(f" {elapsed:.1f}s ({seconds / elapsed:.1f}x realtime)")
 
+        # Learned corrections last, so they see the finished text. Every change
+        # is printed: an over-correction has to be visible to be caught.
+        corrected = []
+        if correcting:
+            text, corrected = store.apply(text)
+            for change in corrected:
+                print(f"  corrected: {change}")
+
         write_log(log_mode, {
             "time": datetime.now().isoformat(timespec="seconds"),
             "backend": backend.label,
@@ -544,6 +646,10 @@ def dictation_loop(config, args, overlay, state, tray):
             "speed_x": round(seconds / elapsed, 1) if elapsed else None,
             "words": len(text.split()),
             "text": text.strip(),
+            # Kept so dryrun.py can tell a transcript that was corrected from one
+            # that never needed to be.
+            **({"corrected": [f"{c.before} -> {c.after}" for c in corrected]}
+               if corrected else {}),
         })
 
         if args.save_audio:

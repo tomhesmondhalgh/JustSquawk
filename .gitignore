@@ -12,6 +12,9 @@ samples/
 # What you actually dictated
 dictation_log.jsonl
 
+# Words your dictation gets wrong, which is as personal as the vocabulary list
+corrections.json
+
 # Console output, including anything a crash printed
 flow.log
 
