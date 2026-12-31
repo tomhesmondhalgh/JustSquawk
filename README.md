@@ -6,7 +6,18 @@ nothing leaves the machine after the one-off model download.
 Named for [NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2), the
 speech model doing the work.
 
-## Run it
+## Install it
+
+Every push builds `JustSquawk-Setup.exe` on GitHub: open the newest **Windows installer**
+run under the Actions tab and download it from **Artifacts** (you need to be signed in).
+It needs neither Python nor administrator rights, and downloads about 1.1 GB of speech
+models the first time it starts. It isn't signed, so Windows may warn about it.
+
+Your settings are in `%LOCALAPPDATA%\JustSquawk`, which updating and uninstalling leave
+alone. If the script version starts at login, its settings and corrections are carried
+over. The installed app doesn't update itself: run a newer installer over it.
+
+## Run it from source
 
 ```powershell
 cd justsquawk
@@ -773,6 +784,8 @@ dryrun.py           what corrections would have done to dictation already record
 sounds.py           generated start and stop tones
 updates.py          check GitHub for newer commits, pull and restart
 install_startup.py  add or remove the login shortcut
+paths.py            where settings live, from source and when installed
+packaging/          the program and installer build, run by .github/workflows
 selftest.py         plumbing checks that need no mic
 keycheck.py         diagnose a hotkey that isn't triggering
 audio_latency.py    measure how much audio the mic loses at the start
