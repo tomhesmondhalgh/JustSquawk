@@ -27,6 +27,8 @@ import threading
 import time
 from pathlib import Path
 
+import paths
+
 ROOT = Path(__file__).parent
 
 # Enough for a slow network, short enough that the tray menu never feels stuck.
@@ -447,7 +449,8 @@ def restart_process():
     sys.executable is the venv's pythonw even though a stub launcher spawned the
     real interpreter, so this keeps the virtual environment.
     """
-    command = [sys.executable, str(ROOT / "flow.py"), *sys.argv[1:]]
+    command = [sys.executable, *([] if paths.INSTALLED else [str(ROOT / "flow.py")]),
+               *sys.argv[1:]]
     flags = 0
     if hasattr(subprocess, "DETACHED_PROCESS"):
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP

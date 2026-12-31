@@ -16,7 +16,9 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).parent
+import paths
+
+ROOT = paths.DATA
 LOG = ROOT / "dictation_log.jsonl"
 RECENT_COUNT = 5
 RECENT_CHARS = 48
@@ -168,6 +170,9 @@ class Tray:
         )
 
     # ------------------------------------------------------------- updates
+
+    def _can_update(self, _=None):
+        return self.updater is not None
 
     def _update_status(self, _=None):
         if self.updater is None:
@@ -462,10 +467,14 @@ class Tray:
             pystray.Menu.SEPARATOR,
             # Status is a label, not a button: one item that means "check"
             # sometimes and "install" other times is impossible to predict.
-            pystray.MenuItem(self._update_status, None, enabled=False),
+            # None of it applies to the installed app, which has no updater.
+            pystray.MenuItem(self._update_status, None, enabled=False,
+                             visible=self._can_update),
             pystray.MenuItem("Update automatically", self._toggle_auto_update,
-                             checked=self._auto_update_on),
-            pystray.MenuItem("Check for updates now", self._check_clicked),
+                             checked=self._auto_update_on,
+                             visible=self._can_update),
+            pystray.MenuItem("Check for updates now", self._check_clicked,
+                             visible=self._can_update),
             pystray.MenuItem(self._install_label, self._install_clicked,
                              visible=self._install_visible),
             # The way out of a copy that cannot fast-forward. Hidden until that

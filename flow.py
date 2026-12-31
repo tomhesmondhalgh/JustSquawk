@@ -30,13 +30,14 @@ import cleanup
 import config_sync
 import corrections as corrections_module
 import live as live_module
+import paths
 import sounds
 import updates
 import win_input
 from overlay import NullOverlay, Overlay
 from tray import NullTray, Tray
 
-ROOT = Path(__file__).parent
+ROOT = paths.DATA
 RATE = 16000
 POLL_SECONDS = 0.015
 LOG_PATH = ROOT / "dictation_log.jsonl"
@@ -429,9 +430,64 @@ def write_log(mode, record):
         print(f"  ! could not write log: {exc}")
 
 
+def model_downloaded():
+    """Has Parakeet been fetched before? Only decides what the overlay says."""
+    from huggingface_hub.constants import HF_HUB_CACHE
+    folder = Path(HF_HUB_CACHE) / "models--istupakov--parakeet-tdt-0.6b-v2-onnx"
+    return any(folder.glob("snapshots/*/encoder*.onnx"))
+
+
+def only_instance():
+    """False if the installed app is already running: two would both paste.
+
+    Waits a little first, because a restart starts the new copy before the old
+    one has gone. The handle is deliberately never closed - Windows does that when
+    the process ends, however it ends. The installer looks for the same name.
+    """
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(kernel32.CreateMutexW(None, False, "JustSquawkRunning"))
+    WAIT_TIMEOUT = 0x102
+    return kernel32.WaitForSingleObject(handle, 15000) != WAIT_TIMEOUT
+
+
+def show_error(message):
+    """The installed app has no console, so a fatal error needs a window."""
+    if paths.INSTALLED:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(
+            None, f"{message}\n\nDetails are in {CONSOLE_LOG}", "JustSquawk", 0x10)
+
+
+def self_check(path):
+    """Load the real model and transcribe one WAV, whole and live. The build uses
+    this to prove that the packaged program has everything it needs."""
+    with wave.open(path, "rb") as w:
+        audio = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    audio = audio.astype(np.float32) / 32768.0
+    ok = True
+    for kind in ("parakeet", "faster-whisper"):
+        backend, error = backends_module.build({"backend": kind})
+        text = error or backend.transcribe(audio)
+        print(f"self-check {kind}: {text}")
+        ok = ok and "draft report" in text.lower()
+        if backend and backend.transcribe_timed:
+            text, wait, run = live_module.simulate(backend, audio)
+            print(f"self-check {kind} live: {text} (waited {wait:.2f}s)")
+            ok = ok and not run.failed and "draft report" in text.lower()
+    words = len(corrections_module.english_words())
+    print(f"self-check words: {words}, microphones: {len(sd.query_devices())}")
+    return ok and words > 100000
+
+
 def dictation_loop(config, args, overlay, state, tray):
     """Everything except the UI. Runs on a worker thread."""
-    overlay.show("loading")
+    if paths.INSTALLED and not model_downloaded():
+        # Minutes, not seconds, and otherwise indistinguishable from a hang.
+        overlay.show("loading", label="First run: downloading")
+    else:
+        overlay.show("loading")
     tray.set_state("loading", "JustSquawk - loading models")
     state.status = "Loading models"
     print("Loading backends...")
@@ -718,7 +774,7 @@ def resolve_config_path(requested):
     path = Path(requested)
     if path.exists():
         return path
-    example = ROOT / "config.example.json"
+    example = paths.APP / "config.example.json"
     if path == ROOT / "config.json" and example.exists():
         print(f"No {path.name} yet - using {example.name}.")
         print(f"Copy it to {path.name} to set your own vocabulary and hotkeys.")
@@ -738,6 +794,7 @@ def main():
                     help="also replace hotkey profiles with the shipped defaults")
     ap.add_argument("--save-audio", action="store_true",
                     help="also write each utterance to samples/ for debugging")
+    ap.add_argument("--self-check", metavar="WAV", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     # Do this before anything can fail, so startup errors reach flow.log even
@@ -746,12 +803,19 @@ def main():
     sys.stderr = Tee(sys.stderr, CONSOLE_LOG)
     print(f"\n=== started {datetime.now().isoformat(timespec='seconds')} ===")
 
+    if args.self_check:
+        sys.exit(0 if self_check(args.self_check) else 1)
+
     if args.sync_config or args.sync_hotkeys:
         added, error = config_sync.sync(include_profiles=args.sync_hotkeys)
         if error:
             sys.exit(f"Could not update config.json: {error}")
         print(f"Added to config.json: {', '.join(added)}" if added
               else "config.json already has everything shipped.")
+        return
+
+    if paths.INSTALLED and not only_instance():
+        print("Already running - leaving it to the other copy.")
         return
 
     config = load_config(resolve_config_path(args.config))
@@ -800,7 +864,8 @@ def main():
         return time.monotonic() - state.last_activity >= quiet_seconds
 
     # notify is wired after the tray exists; until then messages go to flow.log.
-    updater = updates.Updater(
+    # It works by pulling commits, so the installed app cannot use it.
+    updater = None if paths.INSTALLED else updates.Updater(
         on_restart=restart,
         interval_minutes=config.get("update_check_minutes", 60),
         auto_install=config.get("auto_update", True),
@@ -823,10 +888,11 @@ def main():
     tray = (Tray(state, config, summary, on_device_change=change_device,
                  updater=updater, on_restart=restart)
             if config.get("tray", True) else NullTray())
-    updater.notify = tray.notify  # so background checks can speak too
-    if config.get("update_check", True):
-        updater.start_background(config.get("update_check_on_start", True))
-    state.on_shutdown(updater.stop)
+    if updater:
+        updater.notify = tray.notify  # so background checks can speak too
+        if config.get("update_check", True):
+            updater.start_background(config.get("update_check_on_start", True))
+        state.on_shutdown(updater.stop)
 
     state.on_shutdown(overlay.stop)
     state.on_shutdown(tray.stop)
@@ -836,10 +902,12 @@ def main():
             dictation_loop(config, args, overlay, state, tray)
         except SystemExit as exc:
             print(f"\n{exc}")
+            show_error(exc)
         except Exception as exc:
             import traceback
             print(f"\nDictation loop stopped: {type(exc).__name__}: {exc}")
             traceback.print_exc()
+            show_error(f"{type(exc).__name__}: {exc}")
         finally:
             # Whatever happened, don't leave a tray icon behind with no app.
             state.request_shutdown()

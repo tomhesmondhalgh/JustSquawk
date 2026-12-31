@@ -1,0 +1,85 @@
+name: Windows installer
+on:
+  push:
+    branches: [main, "claude/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Make a spoken test sentence
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force samples | Out-Null
+          Add-Type -AssemblyName System.Speech
+          $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 'Sixteen', 'Mono')
+          $voice.SetOutputToWaveFile("$PWD\samples\tts.wav", $format)
+          $voice.Speak((Get-Content passages\tts.txt -Raw))
+          $voice.Dispose()
+          Copy-Item config.example.json config.json
+      - name: Self-tests
+        run: python selftest.py
+      - name: Build the program
+        run: |
+          python packaging/make_icon.py
+          pyinstaller --noconfirm packaging/justsquawk.spec
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --version=6.4.3 -y --no-progress }
+          & $iscc packaging\justsquawk.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Install it over a script version, and run it
+        shell: pwsh
+        run: |
+          # A stand-in for an existing script install with one learned correction.
+          $old = "$env:RUNNER_TEMP\old"; New-Item -ItemType Directory $old | Out-Null
+          Set-Content "$old\flow.py" ""
+          Set-Content "$old\corrections.json" '{"rules": {"hezmond": "Kept"}, "terms": []}'
+          $lnkPath = [Environment]::GetFolderPath('Startup') + '\JustSquawk.lnk'
+          New-Item -ItemType Directory -Force (Split-Path $lnkPath) | Out-Null
+          $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($lnkPath)
+          $lnk.TargetPath = "$old\flow.py"; $lnk.WorkingDirectory = $old; $lnk.Save()
+
+          $p = Start-Process dist\JustSquawk-Setup.exe '/VERYSILENT /SUPPRESSMSGBOXES /TASKS=startup' -Wait -PassThru
+          if ($p.ExitCode) { throw "installer: $($p.ExitCode)" }
+          $data = "$env:LOCALAPPDATA\JustSquawk"
+          if (-not (Select-String -Quiet Kept "$data\corrections.json")) { throw "corrections not carried over" }
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnkPath).TargetPath
+          if ($target -notlike '*JustSquawk.exe') { throw "startup still points at $target" }
+
+          $exe = "$env:LOCALAPPDATA\Programs\JustSquawk\JustSquawk.exe"
+          $p = Start-Process $exe "--self-check `"$PWD\samples\tts.wav`"" -Wait -PassThru
+          Get-Content "$data\flow.log"
+          if ($p.ExitCode) { throw "self-check failed" }
+
+          # Then as a person would start it. This machine has no microphone, so
+          # getting as far as looking for one is as far as it can go.
+          Start-Process $exe
+          $deadline = (Get-Date).AddSeconds(120)
+          do { Start-Sleep 2; $log = Get-Content "$data\flow.log" -Raw }
+          until ($log -match 'Microphone:|Dictation loop stopped' -or (Get-Date) -gt $deadline)
+          Get-Content "$data\flow.log" -Tail 25
+          Stop-Process -Name JustSquawk -Force
+          if ($log -notmatch 'whisper\s+\(loaded') { throw "the app did not load its models" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JustSquawk-Setup
+          path: dist/JustSquawk-Setup.exe
+          compression-level: 0

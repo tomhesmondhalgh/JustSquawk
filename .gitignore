@@ -24,3 +24,8 @@ flow.log
 # Benchmark output, specific to one machine
 results.json
 results.md
+
+# Made by the installer build
+build/
+dist/
+packaging/justsquawk.ico

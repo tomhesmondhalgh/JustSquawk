@@ -32,9 +32,10 @@ import re
 from difflib import SequenceMatcher
 from pathlib import Path
 
-ROOT = Path(__file__).parent
-CORRECTIONS = ROOT / "corrections.json"
-WORDLIST = ROOT / "words_en.txt.gz"
+import paths
+
+CORRECTIONS = paths.DATA / "corrections.json"
+WORDLIST = paths.APP / "words_en.txt.gz"
 
 # How alike a phrase and a listed term must sound before anything is changed.
 # The residual risk this cannot remove: a real name that genuinely sounds like a

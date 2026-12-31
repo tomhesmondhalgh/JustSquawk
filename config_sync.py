@@ -17,9 +17,10 @@ ones are left exactly as they are.
 import json
 from pathlib import Path
 
-ROOT = Path(__file__).parent
-CONFIG = ROOT / "config.json"
-EXAMPLE = ROOT / "config.example.json"
+import paths
+
+CONFIG = paths.DATA / "config.json"
+EXAMPLE = paths.APP / "config.example.json"
 
 
 def _load(path):
