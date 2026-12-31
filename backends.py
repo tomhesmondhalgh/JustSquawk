@@ -38,6 +38,11 @@ class Backend:
     def transcribe(self, audio, hotwords=None):
         raise NotImplementedError
 
+    # Backends that can say when each word was spoken define
+    # transcribe_timed(audio) -> (text, [(token, seconds)]), which is what
+    # live.py needs to work while you are still talking.
+    transcribe_timed = None
+
     def warm(self):
         try:
             self.transcribe(np.zeros(int(WARMUP_SECONDS * 16000), dtype=np.float32))
@@ -82,6 +87,29 @@ class ParakeetBackend(Backend):
         # hotwords ignored: the TDT decoder has no prompt to bias.
         return self.model.recognize(audio, sample_rate=16000).strip()
 
+    def transcribe_timed(self, audio):
+        result = self.model.with_timestamps().recognize(audio, sample_rate=16000)
+        return result.text.strip(), list(zip(result.tokens or [],
+                                             result.timestamps or []))
+
+
+class NanoBackend(Backend):
+    """Cohere Transcribe 2 Nano. On trial: trial.py compares it with Parakeet.
+
+    It has word timings too, but whole recordings only until it has earned a key.
+    """
+
+    name = "nano"
+
+    def __init__(self, model="istupakov/cohere-transcribe-2.0-nano-onnx",
+                 quantization="int8", label=None):
+        super().__init__(label)
+        import onnx_asr
+        self.model = onnx_asr.load_model(model, quantization=quantization)
+
+    def transcribe(self, audio, hotwords=None):
+        return self.model.recognize(audio, sample_rate=16000, language="en").strip()
+
 
 class MoonshineBackend(Backend):
     name = "moonshine"
@@ -102,6 +130,7 @@ REGISTRY = {
     "faster-whisper": FasterWhisperBackend,
     "whisper": FasterWhisperBackend,
     "parakeet": ParakeetBackend,
+    "nano": NanoBackend,
     "moonshine": MoonshineBackend,
 }
 
@@ -111,6 +140,7 @@ ACCEPTS = {
     FasterWhisperBackend: {"model", "cpu_threads", "compute_type", "beam_size",
                            "vad", "label"},
     ParakeetBackend: {"model", "quantization", "label"},
+    NanoBackend: {"model", "quantization", "label"},
     MoonshineBackend: {"model", "label"},
 }
 

@@ -19,6 +19,39 @@ cd justsquawk
 | **Tap Ctrl + Win** | Parakeet TDT int8 | Same backend, latched: tap to start, tap again to stop. For dictation long enough that holding a key gets tiring. |
 | **Hold Right Alt** | Whisper `small.en` | When dictating an unusual name. The only backend that accepts the `vocabulary` list as hotwords, so it can be biased towards a word it would otherwise mishear. Parakeet has no prompt to bias, so for it only `replacements` apply — and those correct text after the fact rather than helping it hear correctly. |
 
+## Transcribing while you talk
+
+Parakeet starts work while you're still speaking, so the wait at the end no longer grows
+with how long you talked. `live.py` settles each sentence once the model has heard what
+follows it, and makes a pass at every pause; if you stop after a pause, the answer is
+often already there. If anything goes wrong it transcribes the whole recording at the
+end, as before.
+
+On 14 clips of about 30 seconds from LibriSpeech, played in at talking speed, the average
+wait went from 1.6s to 0.4s and the worst from 3.1s to 1.4s. That was a cloud machine
+reading audiobooks, with several tests sharing it, so run `trial.py` for figures that
+apply to you.
+
+**The cost is a little accuracy**: word errors went from 1.6% to 2.3%. Working on shorter
+pieces gives the model less to go on, and it showed almost entirely in unusual names,
+which could be spelt differently from one sentence to the next, and in US/UK spellings.
+Holding text back for longer before settling it was tried, and didn't help.
+
+It uses more processor while you speak. `"live_transcription": false` turns it off.
+Whisper is unaffected.
+
+### Trying Nano
+
+Cohere Transcribe 2 Nano is a newer model that may be faster or more accurate.
+It isn't bound to a key. To compare it with Parakeet on your own voice:
+
+```powershell
+.\.venv\Scripts\python.exe record_sample.py
+.\.venv\Scripts\python.exe trial.py
+```
+
+The first run downloads about 490 MB.
+
 ## Hold or toggle
 
 Each profile takes a `mode`:
@@ -551,7 +584,7 @@ powershell -ExecutionPolicy Bypass -File setup.ps1
 ```
 
 That builds the environment, creates `config.json` from the example, downloads ~1.1 GB
-of models and runs the self-tests. They need Python 3.10+ and Windows. No admin rights.
+of models and runs the self-tests. They need Python 3.11+ and Windows. No admin rights.
 
 ### Model licensing
 
@@ -576,7 +609,7 @@ What they need and what it costs:
 
 | | |
 |---|---|
-| Python 3.10+ | The per-user installer from python.org needs no admin |
+| Python 3.11+ | The per-user installer from python.org needs no admin |
 | Disk, environment | ~330 MB, or ~650 MB with `-WithMoonshine` |
 | Disk, models | ~1.1 GB, downloaded on first run into their user profile |
 | Platform | Windows only — the hotkey, clipboard and paste all use Win32 |
@@ -732,6 +765,8 @@ win_input.py        keyboard polling, clipboard, synthetic Ctrl+V/Ctrl+C (ctypes
 overlay.py          the status lozenge and the correction prompt (tkinter)
 tray.py             notification-area icon and menu
 cleanup.py          filler stripping, replacements, capitalisation
+live.py             transcribing while you are still talking
+trial.py            Parakeet, whole and live, against Nano on your recordings
 corrections.py      learned rules, sound-alike matching, the dictionary guard
 words_en.txt.gz     370k English words — what the guard protects
 dryrun.py           what corrections would have done to dictation already recorded

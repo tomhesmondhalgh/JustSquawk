@@ -3,7 +3,7 @@
 
 # Recognition — Parakeet (the recommended default) runs on onnxruntime, which
 # onnx-asr pulls in.
-onnx-asr==0.12.0
+onnx-asr==0.14.0
 
 # Recognition — Whisper, kept as a fallback because it is the only backend that
 # accepts hotword biasing for unusual names.

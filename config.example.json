@@ -31,6 +31,9 @@
   "mic_mode": "on_demand",
   "tail_ms": 120,
 
+  "_comment_live_transcription": "Work on what you have said so far while you are still talking, so there is little left to wait for when you stop. Parakeet only. Uses more processor while you speak. false transcribes the whole recording at the end, as it used to.",
+  "live_transcription": true,
+
   "min_seconds": 0.3,
   "max_seconds": 120,
 

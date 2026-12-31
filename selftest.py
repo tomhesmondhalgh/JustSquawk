@@ -205,6 +205,60 @@ else:
     if original:
         win_input.restore_clipboard(original)
 
+print("\n--- transcribing while you talk ---")
+import live
+
+
+class FakeBackend:
+    """Knows the script, and 'hears' whichever words fall inside the audio.
+
+    The recording's level identifies each word, so it works on any slice. Like the
+    real thing, it capitalises whatever it is given and ends it with a full stop.
+    """
+
+    WORDS = "One two three four. Five six seven eight. Nine ten eleven twelve.".split()
+
+    def __init__(self, fail=False):
+        self.fail, self.heard = fail, 0
+
+    def transcribe_timed(self, audio):
+        if self.fail:
+            raise RuntimeError("deliberate")
+        self.heard += len(audio)
+        tokens = []
+        for a, b in live.runs(live.frame_levels(audio) > 0.05):
+            word = round((float(live.frame_levels(audio)[a:b].mean()) - 0.1) / 0.02)
+            tokens.append((" " + self.WORDS[word], a * live.FRAME / live.RATE))
+        text = "".join(t for t, _ in tokens).strip()
+        text = text[:1].upper() + text[1:]
+        return (text if text.endswith(".") or not text else text + "."), tokens
+
+    def transcribe(self, audio, hotwords=None):
+        fail, self.fail = self.fail, False
+        text = self.transcribe_timed(audio)[0]
+        self.fail = fail
+        return text
+
+
+pieces = []
+for i, word in enumerate(FakeBackend.WORDS):
+    pieces.append(np.full(int(0.3 * live.RATE), 0.1 + 0.02 * i, np.float32))
+    pieces.append(np.full(int((0.6 if word.endswith(".") else 0.1) * live.RATE),
+                          0.001, np.float32))
+script = np.concatenate(pieces)
+expected = " ".join(FakeBackend.WORDS)
+
+text, _, run = live.simulate(FakeBackend(), script)
+check("live text matches the whole recording", text == expected, repr(text))
+check("it worked while the audio was playing", run.passes > 0 and bool(run.settled),
+      f"{run.passes} passes")
+text, _, run = live.simulate(FakeBackend(), script[: int(4.9 * live.RATE)])
+check("stopping mid-sentence keeps every word",
+      text == "One two three four. Five six seven eight. Nine ten.", repr(text))
+text, _, run = live.simulate(FakeBackend(fail=True), script)
+check("a failure falls back to the whole recording",
+      run.failed is not None and text == expected, repr(text))
+
 print("\n--- profiles ---")
 profiles = config.get("profiles", [])
 check("profiles declared", bool(profiles), f"{len(profiles)} found")

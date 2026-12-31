@@ -27,13 +27,13 @@ foreach ($candidate in @("python", "py")) {
         $version = & $candidate --version 2>&1
         if ($version -match "Python (\d+)\.(\d+)") {
             $major = [int]$Matches[1]; $minor = [int]$Matches[2]
-            if ($major -eq 3 -and $minor -ge 10) { $python = $candidate; break }
-            Write-Host "  found $version - needs 3.10 or newer" -ForegroundColor Yellow
+            if ($major -eq 3 -and $minor -ge 11) { $python = $candidate; break }
+            Write-Host "  found $version - needs 3.11 or newer" -ForegroundColor Yellow
         }
     } catch { }
 }
 if (-not $python) {
-    Write-Host "No suitable Python found. Install 3.10+ from python.org" -ForegroundColor Red
+    Write-Host "No suitable Python found. Install 3.11+ from python.org" -ForegroundColor Red
     Write-Host "(the per-user installer needs no admin rights)."
     exit 1
 }

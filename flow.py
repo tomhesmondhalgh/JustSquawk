@@ -29,6 +29,7 @@ import backends as backends_module
 import cleanup
 import config_sync
 import corrections as corrections_module
+import live as live_module
 import sounds
 import updates
 import win_input
@@ -209,6 +210,14 @@ class Recorder:
     def start(self):
         self.chunks, self.overflowed = [], False
         self._open().start()
+
+    def so_far(self):
+        """Everything heard so far, as float audio, while still recording."""
+        chunks = self.chunks[:]  # the callback appends from another thread
+        if not chunks:
+            return np.zeros(0, dtype=np.float32)
+        audio = np.concatenate(chunks)[: self.max_frames]
+        return audio.astype(np.float32).flatten() / 32768.0
 
     def stop(self):
         if self.stream is not None:
@@ -549,6 +558,9 @@ def dictation_loop(config, args, overlay, state, tray):
         target = win_input.foreground_window()
         voice["last"], voice["heard"] = time.monotonic(), False
         recorder.start()
+        live = None
+        if config.get("live_transcription", True) and backend.transcribe_timed:
+            live = live_module.LiveTranscriber(backend, recorder.so_far).start()
         latched = binding.mode == "toggle"
         # "Tap to stop" rather than "Listening" in latched mode: it names the way
         # out, and it's short enough to fit beside the meter without ellipsis.
@@ -594,6 +606,8 @@ def dictation_loop(config, args, overlay, state, tray):
 
         if seconds < min_seconds:
             print(f" too short ({seconds:.2f}s), ignoring")
+            if live:
+                live.cancel()
             overlay.hide()
             tray.set_state("idle")
             win_input.wait_for_key_release(vks)
@@ -608,7 +622,10 @@ def dictation_loop(config, args, overlay, state, tray):
         samples = audio.astype(np.float32).flatten() / 32768.0
         t0 = time.perf_counter()
         try:
-            raw = backend.transcribe(samples, hotwords=hotwords)
+            if live:
+                raw = live.finish(samples)
+            else:
+                raw = backend.transcribe(samples, hotwords=hotwords)
         except Exception as exc:
             print(f" failed: {type(exc).__name__}: {exc}")
             overlay.show("error", label=type(exc).__name__, hide_after=2.5)
@@ -626,7 +643,10 @@ def dictation_loop(config, args, overlay, state, tray):
             capitalise=config.get("capitalise", True),
             trailing_space=config.get("trailing_space", True),
         )
-        print(f" {elapsed:.1f}s ({seconds / elapsed:.1f}x realtime)")
+        if live:
+            print(f" {elapsed:.1f}s wait ({live.passes} passes while talking)")
+        else:
+            print(f" {elapsed:.1f}s ({seconds / elapsed:.1f}x realtime)")
 
         # Learned corrections last, so they see the finished text. Every change
         # is printed: an over-correction has to be visible to be caught.
@@ -645,6 +665,8 @@ def dictation_loop(config, args, overlay, state, tray):
             "latency_s": round(elapsed, 2),
             "speed_x": round(seconds / elapsed, 1) if elapsed else None,
             "words": len(text.split()),
+            # Live latency is the wait after release, not the total work done.
+            **({"live_passes": live.passes} if live else {}),
             "text": text.strip(),
             # Kept so dryrun.py can tell a transcript that was corrected from one
             # that never needed to be.
